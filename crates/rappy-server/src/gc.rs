@@ -380,6 +380,9 @@ async fn handle(
         place: None,
         out: out.clone(),
         save_enabled: false,
+        db: db.clone(),
+        serial,
+        playing: None,
     };
     // Latest character from 0x61/0x98; None until the first 0x61 (which also brings up the main menu).
     let mut char_data: Option<Box<gc_lobby::CharData>> = None;
@@ -413,6 +416,12 @@ async fn handle(
         let in_game = matches!(s.place, Some((Room::Game(_), _)));
         match h.command {
             gc::CMD_LOGOUT => return Ok(()),
+            // A player joining a running quest gets its files after the 0x99 and the game's state after the 0x1D
+            // (`ship::join_quest`); otherwise these mean nothing.
+            gc::CMD_SERVER_TIME_ACCEPTED if in_game => {
+                s.lock().send_joined_quest(s.place.expect("in game"));
+            }
+            gc::CMD_PING if in_game => s.lock().sync_joined_quest(s.place.expect("in game")),
             gc::CMD_PING | gc::CMD_SERVER_TIME_ACCEPTED => {}
             gc::CMD_SAVE_INFO if !s.save_enabled => {
                 s.save_enabled = true;
@@ -422,6 +431,7 @@ async fn handle(
             gc_lobby::CMD_PLAYER_DATA => {
                 let data = gc_lobby::decode_player_data(&payload)?;
                 save_character(db, (serial, guild_card), h.flags, &payload, &data, peer).await;
+                s.count_play_time(Some(gc_lobby::char_name(&data)));
                 let first = char_data.is_none();
                 s.lock()
                     .set_profile(guild_card, gc_lobby::char_name(&data), &payload);
@@ -811,12 +821,17 @@ async fn handle(
             }
             gc_game::CMD_DONE_LOADING => {
                 if let Some(place) = s.place {
-                    s.lock().done_loading(place);
+                    let joins_quest = s.lock().done_loading(place);
+                    if joins_quest {
+                        info!(%peer, guild_card, "joining a quest in progress");
+                        out.send(gc::server_time(&server_time_text(SystemTime::now())));
+                    }
                 }
             }
             gc_game::CMD_LEAVE_GAME => {
                 let data = gc_lobby::decode_player_data(&payload)?;
                 save_character(db, (serial, guild_card), h.flags, &payload, &data, peer).await;
+                s.count_play_time(Some(gc_lobby::char_name(&data)));
                 s.lock()
                     .set_profile(guild_card, gc_lobby::char_name(&data), &payload);
                 char_data = Some(data);
@@ -845,7 +860,11 @@ async fn handle(
                             let mut packet = h.encode().to_vec();
                             packet.extend_from_slice(&payload);
                             let mut ship = s.lock();
-                            if ship.observe_items(place, guild_card, &payload) {
+                            let relay = ship.observe(place, guild_card, &payload, private);
+                            for run in ship.take_finished_stages() {
+                                save_stage(db, run);
+                            }
+                            if relay {
                                 ship.relay(place, &packet, private.then_some(h.flags));
                             }
                             if let Some(floor) = gc_subcmd::reported_floor(&payload) {
@@ -1044,6 +1063,19 @@ async fn save_character(
     }
 }
 
+/// Keep a finished Challenge stage for the rankings.
+fn save_stage(db: &Db, run: crate::challenge::Run) {
+    info!(stage = %crate::challenge::stage_name(run.stage), seconds = run.seconds, players = run.players.len(),
+        "Challenge stage finished");
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = crate::challenge::save(&mut conn, &run) {
+            warn!(error = %e, "Challenge time not saved");
+        }
+    });
+}
+
 /// Stage 1: 0xDB → 0x9A. Returns the proven licence, or None after a rejection was sent.
 async fn check_licence(
     sock: &mut TcpStream,
@@ -1133,9 +1165,28 @@ struct Session {
     #[allow(dead_code)] // keeps the outbox alive until the session ends
     out: Outbox,
     save_enabled: bool,
+    db: Db,
+    serial: u32,
+    /// The character in use (name as sent) and since when its time is not counted yet.
+    playing: Option<(Vec<u8>, Instant)>,
 }
 
 impl Session {
+    /// Add the time since the last call to the character played; `now` is the one played from here on.
+    fn count_play_time(&mut self, now: Option<&[u8]>) {
+        let next = now.map(|n| (n.to_vec(), Instant::now()));
+        let Some((name, since)) = std::mem::replace(&mut self.playing, next) else {
+            return;
+        };
+        let (db, serial, seconds) = (self.db.clone(), self.serial, since.elapsed().as_secs());
+        tokio::task::spawn_blocking(move || {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = characters::add_play_time(&conn, serial, &name, seconds) {
+                warn!(error = %e, "play time not saved");
+            }
+        });
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, crate::ship::Ship> {
         self.ship.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1148,6 +1199,8 @@ impl Drop for Session {
             ship.leave(place);
         }
         ship.logout(self.guild_card);
+        drop(ship);
+        self.count_play_time(None);
     }
 }
 

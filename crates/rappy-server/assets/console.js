@@ -12,6 +12,7 @@ let events = [];
 let suggestions = [];
 let picked = -1;
 let itemPlayer = null;
+let itemView = "";
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -90,6 +91,7 @@ function showTab(name) {
   }
   if (name === "config" && !$("#config").value) loadConfig();
   if (name === "items") renderItems();
+  if (name === "accounts") { $("#account-query").focus(); searchAccounts(); }
   if (name === "console") $("#command").focus();
 }
 
@@ -108,7 +110,7 @@ async function refresh() {
   const players = state.players;
   const teams = new Map(state.teams.map((t) => [t.id, t]));
   const names = new Map(players.map((p) => [p.guild_card, p.name || `#${p.guild_card}`]));
-  $("#summary").textContent = `${players.length} online · ${state.teams.length} teams`;
+  $("#summary").textContent = `${players.length} online · ${plural(state.teams.length, "team")}`;
 
   const body = $("#players");
   body.replaceChildren(...players.map((p) => {
@@ -148,7 +150,11 @@ async function refresh() {
     return el("div", { class: "card" },
       el("h3", {}, t.name, t.locked ? el("span", { class: "badge locked" }, "locked") : "",
         t.solo ? el("span", { class: "badge locked" }, "one person") : ""),
-      el("div", { class: "muted" }, `Episode ${t.episode} · ${t.difficulty} · ${t.mode} · ${t.section_id}${t.event !== "none" ? ` · ${t.event}` : ""} · ${t.floor_items} item${t.floor_items === 1 ? "" : "s"} on the floor`),
+      el("div", { class: "muted" }, `Episode ${t.episode} · ${t.difficulty} · ${t.mode} · ${t.section_id}${t.event !== "none" ? ` · ${t.event}` : ""} · ${plural(t.floor_items, "item")} on the floor`),
+      el("div", { class: "muted" }, [
+        t.enemies ? `${t.enemies[0]} of ${t.enemies[1]} enemies defeated` : "",
+        t.server_drops ? "drops made by the server" : "",
+      ].filter(Boolean).join(" · ")),
       quest,
       el("ul", {}, ...members));
   }));
@@ -163,56 +169,163 @@ async function refresh() {
 
 // --- items: inventories and suspicious activity ---------------------------------------------------------------
 
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", `icon ${name}`);
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function itemCard(i, raw) {
+  return el("li", {}, icon(i.icon),
+    el("div", { class: "text" },
+      el("div", { class: "name" }, i.name),
+      el("div", { class: "gc" }, [i.kind, i.detail].filter(Boolean).join(" · ")),
+      raw ? el("div", { class: "mono" }, `${i.id} · ${i.hex}`) : ""),
+    i.count != null ? el("span", { class: "count" }, `×${i.count}`) : "");
+}
+
 async function renderItems() {
   const inTeams = state.players.filter((p) => p.team != null);
   const select = $("#item-player");
   if (itemPlayer == null || !inTeams.some((p) => p.guild_card === itemPlayer)) {
     itemPlayer = inTeams.length ? inTeams[0].guild_card : null;
   }
-  select.replaceChildren(...inTeams.map((p) => {
-    const o = el("option", { value: p.guild_card }, `${p.name} (guild card ${p.guild_card}) · ${p.place}`);
+  select.replaceChildren(...(inTeams.length ? inTeams.map((p) => {
+    const o = el("option", { value: p.guild_card }, `${p.name} · ${p.place}`);
     if (p.guild_card === itemPlayer) o.selected = true;
     return o;
-  }));
+  }) : [el("option", {}, "No players in teams")]));
   select.disabled = inTeams.length === 0;
 
-  const mode = state.item_enforce ? "Blocking: commands that do not add up are dropped."
+  $("#item-mode").textContent = state.item_enforce ? "Blocking: commands that do not add up are dropped."
     : "Watching: problems are logged, not blocked ([items] enforce = true blocks them).";
-  $("#item-mode").textContent = mode;
   const warnings = state.item_warnings || [];
-  $("#warnings").replaceChildren(...warnings.map((w) => el("tr", {},
-    el("td", {}, new Date(w.at * 1000).toLocaleTimeString()),
-    el("td", {}, w.player || "?", el("div", { class: "gc" }, `guild card ${w.guild_card}`)),
-    el("td", {}, w.team),
-    el("td", {}, w.reason),
-    el("td", {}, el("span", { class: `badge ${w.blocked ? "blocked" : "logged"}` }, w.blocked ? "blocked" : "logged")),
+  $("#warnings").replaceChildren(...warnings.map((w) => el("li", { class: w.blocked ? "blocked" : "" },
+    el("div", {}, w.reason),
+    el("div", { class: "gc" }, `${new Date(w.at * 1000).toLocaleTimeString()} · ${w.player || "?"} (guild card ${w.guild_card}) · ${w.team}`,
+      el("span", { class: `badge ${w.blocked ? "blocked" : "logged"}` }, w.blocked ? "blocked" : "logged")),
   )));
   $("#no-warnings").hidden = warnings.length > 0;
 
-  if (itemPlayer == null) {
-    $("#inventory").replaceChildren();
-    $("#item-note").textContent = "Items are tracked for players in teams; nobody is in one right now.";
-    return;
+  let items = [];
+  let note = "Items are tracked for players in teams; nobody is in one right now.";
+  if (itemPlayer != null) {
+    try {
+      const r = await api(`/api/inventory/${itemPlayer}`);
+      items = r.items;
+      note = r.note || (items.length ? "" : "Empty inventory.");
+    } catch (err) {
+      note = err.message;
+    }
   }
-  try {
-    const r = await api(`/api/inventory/${itemPlayer}`);
-    $("#item-note").textContent = r.note || (r.items.length ? `${r.items.length} item${r.items.length === 1 ? "" : "s"}` : "Empty inventory.");
-    $("#inventory").replaceChildren(...r.items.map((i) => el("tr", {},
-      el("td", {}, i.name),
-      el("td", {}, i.kind),
-      el("td", {}, i.count != null ? String(i.count) : ""),
-      el("td", { class: "mono" }, i.id),
-      el("td", { class: "mono" }, i.hex),
-    )));
-  } catch (err) {
-    $("#item-note").textContent = err.message;
+  const player = inTeams.find((p) => p.guild_card === itemPlayer);
+  $("#item-note").textContent = note;
+  $("#item-count").hidden = $("#item-meseta").hidden = !player;
+  if (player) {
+    $("#item-count").textContent = `${items.length} of 30 items`;
+    $("#item-meseta").textContent = `about ${(player.meseta ?? 0).toLocaleString()} Meseta`;
+    $("#item-meseta").title = "An estimate: the game does not report bank withdrawals and shop sales";
   }
+  // Redraw only when something changed, so a selection survives the refresh every few seconds.
+  const raw = $("#item-raw").checked;
+  const view = JSON.stringify([raw, items]);
+  if (view === itemView) return;
+  itemView = view;
+  $("#inventory").replaceChildren(...items.map((i) => itemCard(i, raw)));
 }
 
 $("#item-player").addEventListener("change", (e) => {
   itemPlayer = Number(e.target.value);
   renderItems();
 });
+$("#item-raw").addEventListener("change", renderItems);
+
+// --- accounts ------------------------------------------------------------------------------------------------------
+
+const date = (at) => new Date(at * 1000).toLocaleDateString();
+const PERMANENT = 253402300799;
+const until = (at) => (at >= PERMANENT ? "permanently" : `until ${new Date(at * 1000).toLocaleString()}`);
+
+function playTime(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+async function searchAccounts() {
+  let r;
+  try {
+    r = await api("/api/accounts", { query: $("#account-query").value });
+  } catch (err) {
+    $("#account-note").textContent = err.message;
+    return;
+  }
+  const n = r.accounts.length;
+  $("#account-note").textContent = n === 0 ? "No account matches."
+    : n === r.max ? `The newest ${n} matches; type more to narrow it down.` : plural(n, "account");
+  $("#accounts").replaceChildren(...r.accounts.map(accountCard));
+}
+
+function accountCard(a) {
+  // Changes run as console commands, so they are audited and shown in the log like typed ones.
+  const change = (question, line) => { if (confirm(question)) run(line).then(searchAccounts); };
+  const suspended = a.status !== "active";
+  const moderator = a.role === "moderator";
+  const who = { name: a.username, guild_card: a.id };
+  return el("div", { class: "card" },
+    el("h3", {}, a.username,
+      suspended ? el("span", { class: "badge blocked" }, a.status) : "",
+      a.banned_until ? el("span", { class: "badge blocked" }, "banned") : "",
+      a.muted_until ? el("span", { class: "badge logged" }, "muted") : "",
+      moderator ? el("span", { class: "badge running" }, "moderator") : ""),
+    el("div", { class: "muted" }, `Guild card ${a.id} · created ${date(a.created_at)}`),
+    a.banned_until ? el("div", { class: "warn" }, `Banned ${until(a.banned_until)}${a.ban_reason ? `: ${a.ban_reason}` : ""}`) : "",
+    a.muted_until ? el("div", { class: "warn" }, `Muted ${until(a.muted_until)}`) : "",
+    ...a.serials.map((s) => el("div", { class: "serial" }, "Serial ", el("code", {}, s),
+      button("New access key", () => newKey(a, s)))),
+    a.serials.length ? "" : el("p", { class: "muted" }, "No GameCube licence"),
+    a.characters.length
+      ? el("ul", {}, ...a.characters.map((c) => el("li", {}, `${c.name} · Lv ${c.level} ${c.class} · ${c.section_id}`,
+          el("div", { class: "gc" }, `played ${playTime(c.play_seconds)} · last seen ${date(c.updated_at)}`))))
+      : el("p", { class: "muted" }, "No characters yet"),
+    el("div", { class: "actions" },
+      suspended
+        ? button("Activate", () => change(`Let ${a.username} log in again?`, `activate ${a.username}`))
+        : button("Suspend", () => change(`Suspend ${a.username}? They cannot log in until activated.`, `suspend ${a.username}`), "danger"),
+      a.banned_until ? button("Unban", () => change(`Lift the ban on ${a.username}?`, `unban ${a.id}`))
+        : button("Ban", () => askHours(who, "ban", searchAccounts)),
+      a.muted_until ? button("Unmute", () => change(`Unmute ${a.username}?`, `unmute ${a.id}`))
+        : button("Mute", () => askHours(who, "mute", searchAccounts)),
+      moderator
+        ? button("Remove moderator", () => change(`${a.username} is no longer a moderator?`, `role ${a.username} player`))
+        : button("Make moderator", () => change(`Let ${a.username} use the moderation chat commands?`, `role ${a.username} moderator`)),
+    ));
+}
+
+async function newKey(account, serial) {
+  if (!confirm(`Replace the access key of ${account.username} (${serial})? The old key stops working.`)) return;
+  try {
+    // Not through run(): the key must not end up in the log pane.
+    const r = await api("/api/command", { line: `newkey ${serial}` });
+    const key = (r.output.match(/: (\d{12}) /) || [])[1];
+    if (!key) throw new Error(r.output);
+    $("#key-for").textContent = `${account.username}, serial ${serial}`;
+    $("#key-value").textContent = key;
+    $("#key-dialog").showModal();
+  } catch (err) {
+    $("#account-note").textContent = err.message;
+  }
+}
+
+$("#key-close").addEventListener("click", () => $("#key-dialog").close());
+$("#key-dialog").addEventListener("close", () => { $("#key-value").textContent = ""; });
+$("#account-form").addEventListener("submit", (e) => { e.preventDefault(); searchAccounts(); });
 
 function button(label, onclick, extra = "") {
   return el("button", { class: `small ${extra}`.trim(), type: "button", onclick }, label);
@@ -223,12 +336,12 @@ function ask(question, then) {
   if (answer && answer.trim()) then(answer.trim());
 }
 
-function askHours(p, what) {
+function askHours(p, what, then = () => {}) {
   const hours = prompt(`${what === "ban" ? "Ban" : "Mute"} ${p.name} for how many hours? (empty = permanent)`, "24");
   if (hours === null) return;
   if (hours.trim() && !/^\d+$/.test(hours.trim())) return alert("Hours must be a whole number.");
   const reason = prompt("Reason (kept in the audit log):", "") ?? "";
-  run(`${what} ${p.guild_card} ${hours.trim()} ${reason}`.replace(/\s+/g, " ").trim());
+  run(`${what} ${p.guild_card} ${hours.trim()} ${reason}`.replace(/\s+/g, " ").trim()).then(then);
 }
 
 function confirmRun(question, command) {

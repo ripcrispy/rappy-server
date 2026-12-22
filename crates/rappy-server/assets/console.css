@@ -51,8 +51,40 @@ tr:hover td { background: rgba(68, 71, 90, .35); }
 td .actions { display: flex; flex-wrap: wrap; gap: .25rem; }
 .gc { color: var(--comment); font-size: .85rem; }
 .warn { color: var(--orange); font-size: .85rem; }
+.sprite { position: absolute; }
+.icon { width: 40px; height: 40px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4;
+  stroke-linecap: round; stroke-linejoin: round; }
+.icon.sword { color: var(--red); }
+.icon.gun { color: var(--orange); }
+.icon.cane { color: var(--pink); }
+.icon.armor, .icon.shield { color: var(--cyan); }
+.icon.unit { color: var(--purple); }
+.icon.mag { color: var(--green); }
+.icon.disk { color: var(--yellow); }
+.icon.tool { color: var(--fg); }
+.icon.meseta { color: var(--yellow); }
+.inventory, .warnings { list-style: none; margin: 0; padding: 0; }
+.inventory { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: .5rem; }
+.inventory li { display: flex; align-items: center; gap: .75rem; background: var(--darker);
+  border: 1px solid var(--line); border-radius: 8px; padding: .5rem .75rem; min-width: 0; }
+.inventory .text { flex: 1; min-width: 0; }
+.inventory .gc, .warnings .gc { color: #aeb7d9; font-size: .9rem; }
+.inventory .name { font-weight: 600; }
+.inventory .count { color: var(--yellow); font-weight: 600; }
+.warnings li { border-left: 3px solid var(--yellow); background: var(--darker); border-radius: 0 8px 8px 0;
+  padding: .5rem .75rem; margin-bottom: .5rem; }
+.warnings li.blocked { border-color: var(--red); }
+.cards.wide { grid-template-columns: repeat(auto-fill, minmax(24rem, 1fr)); }
+.cards .actions { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .75rem; }
+.serial { display: flex; align-items: center; gap: .5rem; margin: .4rem 0; }
+#account-query { flex: 1; min-width: 12rem; }
+dialog { color: var(--fg); max-width: 28rem; }
+dialog::backdrop { background: rgba(0, 0, 0, .6); }
+dialog h2 { margin-top: 0; }
+#key-value { font-size: 1.5rem; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; }
-@media (max-width: 70rem) { .split { grid-template-columns: minmax(0, 1fr); } }
+.split.items { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+@media (max-width: 70rem) { .split, .split.items { grid-template-columns: minmax(0, 1fr); } }
 select { font: inherit; color: var(--fg); background: var(--darker); border: 1px solid var(--line); border-radius: 6px;
   padding: .3rem .5rem; min-width: 14rem; }
 .mono { font: 12px/1.4 ui-monospace, Consolas, monospace; color: var(--comment); word-break: break-all; }

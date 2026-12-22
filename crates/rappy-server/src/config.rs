@@ -31,7 +31,34 @@ pub struct Config {
     pub admin: Option<AdminConfig>,
     #[serde(default)]
     pub items: ItemsConfig,
+    #[serde(default)]
+    pub drops: DropsConfig,
 }
+
+/// `[drops]`: who rolls what enemies and boxes drop.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DropsConfig {
+    /// The server rolls drops from the imported tables; false = the leader's game does, as on the original servers.
+    pub server: bool,
+    /// Times the usual chance that an enemy or box drops anything (server drops only).
+    pub drop_rate: f64,
+    /// Times the usual chance of each rare item (server drops only).
+    pub rare_rate: f64,
+}
+
+impl Default for DropsConfig {
+    fn default() -> Self {
+        Self {
+            server: false,
+            drop_rate: 1.0,
+            rare_rate: 1.0,
+        }
+    }
+}
+
+/// Highest drop or rare rate; far beyond this everything drops its rare anyway.
+const RATE_MAX: f64 = 1_000_000.0;
 
 /// `[items]`: item tracking (`items`).
 #[derive(Debug, Default, Deserialize)]
@@ -246,6 +273,16 @@ impl Config {
             return Err(ConfigError::Invalid(
                 "paths.data_dir must not be empty".into(),
             ));
+        }
+        for (name, rate) in [
+            ("drop_rate", self.drops.drop_rate),
+            ("rare_rate", self.drops.rare_rate),
+        ] {
+            if !(0.0..=RATE_MAX).contains(&rate) {
+                return Err(ConfigError::Invalid(format!(
+                    "drops.{name} must be between 0 and {RATE_MAX}"
+                )));
+            }
         }
         if let Some(gc) = &self.gc_login
             && (gc.max_connections_per_ip == 0 || gc.max_failed_logins_per_ip == 0)

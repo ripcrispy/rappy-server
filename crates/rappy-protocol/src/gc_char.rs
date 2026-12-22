@@ -97,7 +97,21 @@ pub enum InvalidCharacter {
     TooManyItems(u8),
 }
 
-/// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
+/// Meseta carried: the last field of the stats at 0x34C (newserv `PlayerStats`).
+pub fn meseta(c: &CharData) -> u32 {
+    u32::from_le_bytes(c[0x36C..0x370].try_into().expect("4 bytes"))
+}
+
+/// A Challenge time in seconds: the low half XORed with a mask in the high half, which has 4 to 12 bits set
+/// (newserv `decrypt_challenge_time`). None if it is empty or not one.
+pub fn challenge_time(raw: u32) -> Option<u16> {
+    let mask = (raw >> 16) as u16;
+    (4..=12)
+        .contains(&mask.count_ones())
+        .then_some(mask ^ raw as u16)
+        .filter(|&t| t != 0 && t != 0xFFFF)
+}
+
 /// The 0x14-byte item data of each inventory item (`num_items` of them; each 0x1C slot is present u16, unknown u16,
 /// flags u32, then the item: newserv `PlayerInventoryItem`). The caller has sanitized `c`, so `num_items` is at most 30.
 pub fn inventory_items(c: &CharData) -> Vec<[u8; 0x14]> {
@@ -109,6 +123,7 @@ pub fn inventory_items(c: &CharData) -> Vec<[u8; 0x14]> {
         .collect()
 }
 
+/// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
 pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     let n = c[0];
     if usize::from(n) > MAX_ITEMS {
@@ -190,6 +205,13 @@ mod tests {
         c[COSTUME..COSTUME + 10].copy_from_slice(&[3, 0, 1, 0, 2, 0, 0, 0, 7, 0]);
         c[PROPORTIONS[0]..PROPORTIONS[0] + 4].copy_from_slice(&0.5f32.to_le_bytes());
         c
+    }
+
+    #[test]
+    fn challenge_times() {
+        assert_eq!(challenge_time(0x00FF_00FF ^ 754), Some(754));
+        assert_eq!(challenge_time(0), None);
+        assert_eq!(challenge_time(0x0007_0007 ^ 754), None, "three mask bits");
     }
 
     #[test]

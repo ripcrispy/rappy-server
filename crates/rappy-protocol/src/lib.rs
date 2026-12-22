@@ -9,6 +9,7 @@ pub mod gc_game;
 pub mod gc_lobby;
 pub mod gc_quest;
 pub mod gc_subcmd;
+pub mod gc_sync;
 pub mod gc_trade;
 pub mod header;
 pub mod prs;

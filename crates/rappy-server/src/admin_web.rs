@@ -206,6 +206,31 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 "",
             )
         }
+        // A POST so that names searched for stay out of the address.
+        ("POST", "/api/accounts") => {
+            #[derive(Deserialize)]
+            struct Search {
+                query: String,
+            }
+            let Ok(search) = serde_json::from_slice::<Search>(&req.body) else {
+                return error(400, "expected {\"query\": \"...\"}");
+            };
+            let db = site.ctx.db.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                crate::identity::search_accounts(&conn, &search.query)
+            })
+            .await;
+            match found {
+                Ok(Ok(accounts)) => json_response(
+                    200,
+                    &json!({ "accounts": accounts, "max": crate::identity::SEARCH_MAX }),
+                    "",
+                ),
+                Ok(Err(e)) => error(500, &format!("database error: {e}")),
+                Err(e) => error(500, &format!("failed: {e}")),
+            }
+        }
         ("GET", path) if path.starts_with("/api/inventory/") => {
             let gc = path.trim_start_matches("/api/inventory/").parse::<u32>();
             let Ok(gc) = gc else {
@@ -509,6 +534,13 @@ mod tests {
         )
         .await;
         assert!(out.contains("account bob created"), "{out}");
+        let find = |q: &str, cookie: &str| {
+            let body = format!(r#"{{"query":"{q}"}}"#);
+            request(addr, post("/api/accounts", &body, cookie, origin))
+        };
+        assert_eq!(find("bob", "").await.0, 401);
+        assert!(find("BO", &cookie).await.2.contains(r#""username":"bob""#));
+        assert!(find("nobody", &cookie).await.2.contains(r#""accounts":[]"#));
         let (_, _, cfg) = request(addr, get("/api/config", &cookie)).await;
         assert!(cfg.contains("[server]"));
         let bad = r#"{"text":"[server]\nnome = 1\n","save":true}"#;

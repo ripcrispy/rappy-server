@@ -1,11 +1,14 @@
 //! Reload without a restart: the server re-reads its config file and `<content_dir>/quests/quests.toml` when either
 //! changes (checked every few seconds), so `quest import` or an edit takes effect while players stay connected.
-//! Reloaded: quests, Information entries, the word filter, the Meet address and the event schedule. Listener
+//! Reloaded: quests, Information entries, the word filter, the Meet address, item and drop settings, imported game
+//! data (when the quest index or config changes) and the event schedule. Listener
 //! addresses, limits, the data dir and the server name apply at the next restart. A change that does not load is
 //! logged and the running settings stay. Quests already running keep their files, as in newserv.
 
 use crate::config::Config;
 use crate::game_data::ItemNames;
+use crate::loot::DropTables;
+use crate::map::MapFiles;
 use crate::quests::QuestIndex;
 use crate::ship::{Ship, ShipHandle};
 use crate::word_filter::WordFilter;
@@ -13,11 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// Apply the reloadable settings (also used at startup). The config has been validated, so its schedule parses.
-/// What the content dir provides: quests and (once imported, `game_data`) item names.
+/// What the content dir provides: quests and, once imported (`game_data`), item names, maps and drop tables.
 pub struct Content {
     pub quests: QuestIndex,
     pub names: ItemNames,
+    pub maps: Option<MapFiles>,
+    pub drops: Option<DropTables>,
 }
 
 impl Content {
@@ -25,10 +29,13 @@ impl Content {
         Ok(Self {
             quests: QuestIndex::load(content_dir).map_err(|e| format!("quests: {e}"))?,
             names: ItemNames::load(content_dir).map_err(|e| format!("item names: {e}"))?,
+            maps: MapFiles::load(content_dir).map_err(|e| format!("maps: {e}"))?,
+            drops: DropTables::load(content_dir).map_err(|e| format!("drop tables: {e}"))?,
         })
     }
 }
 
+/// Apply the reloadable settings (also used at startup). The config has been validated, so its schedule parses.
 pub fn apply(ship: &mut Ship, cfg: &Config, content: Content) {
     ship.information = cfg.information.clone();
     ship.word_filter = WordFilter::new(&cfg.chat.filtered_words);
@@ -36,6 +43,14 @@ pub fn apply(ship: &mut Ship, cfg: &Config, content: Content) {
     ship.item_enforce = cfg.items.enforce;
     ship.quests = Arc::new(content.quests);
     ship.item_names = Arc::new(content.names);
+    if cfg.drops.server && (content.maps.is_none() || content.drops.is_none()) {
+        tracing::warn!(
+            "[drops] server = true needs the imported maps and tables (`data import`); the games roll drops"
+        );
+    }
+    ship.maps = content.maps;
+    ship.drop_tables = content.drops;
+    ship.drops = cfg.drops.clone();
     ship.event_schedule = cfg
         .events
         .as_ref()

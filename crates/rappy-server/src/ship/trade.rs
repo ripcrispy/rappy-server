@@ -2,7 +2,8 @@
 //! `on_D0/D2/D4_V3_BB`). Where newserv disconnects a client for an out-of-order command, this cancels the trade.
 //!
 //! Offered items are checked against the player's tracked inventory (`items`): a mismatch is logged and, with
-//! `[items] enforce`, cancels the trade. shortcut: Meseta is not tracked, so offered Meseta is not checked.
+//! `[items] enforce`, cancels the trade. Meseta may not be more than anyone can carry; what a player hands out in
+//! all is followed too (`items`).
 
 use super::{Place, Room, Ship};
 use rappy_protocol::gc_trade::{self, Item, Offer};
@@ -35,9 +36,7 @@ impl Ship {
             return;
         };
         if let Some(bad) = offer.items.iter().find(|i| !g.items.owns(me, i)) {
-            let guild_card = g.slots.slots[usize::from(me)]
-                .as_ref()
-                .map_or(0, |m| m.guild_card);
+            let guild_card = g.slots.guild_card(me);
             tracing::warn!(
                 guild_card,
                 item = %bad.iter().map(|b| format!("{b:02X}")).collect::<String>(),
@@ -87,11 +86,7 @@ impl Ship {
         let Some(partner) = g.trades[usize::from(me)].as_ref().map(|t| t.partner) else {
             return false;
         };
-        let out = |id: u8| {
-            g.slots.slots[usize::from(id)]
-                .as_ref()
-                .map(|m| m.out.clone())
-        };
+        let out = |id: u8| Some(g.slots.slots[usize::from(id)].as_ref()?.out.clone());
         let (Some(mine), theirs) = (out(me), out(partner)) else {
             return false;
         };
@@ -116,6 +111,21 @@ impl Ship {
         }
         let a = g.trades[usize::from(me)].take().expect("checked");
         let b = g.trades[usize::from(partner)].take().expect("checked");
+        for (from, items) in [(me, &a.items), (partner, &b.items)] {
+            g.items
+                .hand_out(from, items.iter().map(crate::items::meseta).sum());
+            if let Some(notice) = g.items.take_notice() {
+                let guild_card = g.slots.guild_card(from);
+                super::record_item_warning(
+                    &mut self.online,
+                    &mut self.item_log,
+                    guild_card,
+                    &g.settings.name,
+                    notice,
+                    false,
+                );
+            }
+        }
         mine.send(gc_trade::execute(me, &b.items));
         mine.send(gc_trade::done(true));
         theirs.send(gc_trade::execute(partner, &a.items));

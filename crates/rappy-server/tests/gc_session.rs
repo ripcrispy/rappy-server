@@ -2067,7 +2067,11 @@ fn quest_index() -> (
     );
     std::fs::write(q.join("95.bin"), vec![5u8; 8]).unwrap();
     std::fs::write(q.join("95.dat"), vec![6u8; 8]).unwrap();
-    let index = entry(58, 1, "Retrieval") + &entry(77, 2, "Extermination") + &battle + &challenge;
+    std::fs::write(q.join("61.bin"), vec![7u8; 8]).unwrap();
+    std::fs::write(q.join("61.dat"), vec![8u8; 8]).unwrap();
+    let open = entry(61, 2, "Open").replace("episode = 2", "episode = 2\njoinable = true");
+    let index =
+        entry(58, 1, "Retrieval") + &open + &entry(77, 2, "Extermination") + &battle + &challenge;
     std::fs::write(q.join("quests.toml"), index).unwrap();
     let idx = rappy_server::quests::QuestIndex::load(dir.path()).unwrap();
     (dir, std::sync::Arc::new(idx))
@@ -2590,6 +2594,28 @@ async fn challenge_games_are_flagged_and_get_challenge_quests_with_stage_numbers
     assert!(body.starts_with(b"\tELong story 95"));
     a.send(&menu_choice(gc_quest::QUESTS_EP1, 90)).await; // a battle quest
     expect_message_box(&mut a, "does not exist").await;
+
+    // The stage is played; its reported time goes into the rankings, once.
+    a.send(&menu_choice(gc_quest::QUESTS_EP1, 95)).await;
+    for _ in 0..4 {
+        a.recv().await; // 0x44 and one chunk for each file
+    }
+    a.send(&packet(0xAC, 0, &[])).await;
+    assert_eq!(a.recv().await.0.command, 0xAC);
+    let time = (0x00FF_00FFu32 ^ 754).to_le_bytes();
+    for _ in 0..2 {
+        a.send(&item_cmd(0x95, 5, 0, &[(8, &time)])).await;
+    }
+    a.send(&gc::header_only(0x8A, 0)).await;
+    assert_eq!(a.recv().await.0.command, 0x8A);
+    tokio::time::sleep(Duration::from_millis(200)).await; // saved in the background
+    let runs = rappy_server::challenge::rankings(&s.db.lock().unwrap(), 9).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        (runs[0].stage.as_str(), runs[0].time.as_str()),
+        ("1c3", "0:12:34")
+    );
+    assert_eq!(runs[0].players, ["ALICE"]);
 }
 
 // --- info board and mid-session auto-reply --------------------------------------------------------------------------
@@ -2979,7 +3005,7 @@ async fn items_are_tracked_and_bad_item_commands_logged_or_blocked() {
     .await;
     assert_eq!(b.recv().await.0.command, 0x60);
     let items = s.ship.lock().unwrap().player_items(GC_BOB).unwrap();
-    assert!(items.starts_with("00010005  weapon"), "{items}");
+    assert!(items.starts_with("00010005  Saber"), "{items}");
     assert_eq!(
         s.ship.lock().unwrap().admin_snapshot().teams[0].floor_items,
         0
@@ -3028,6 +3054,132 @@ async fn items_are_tracked_and_bad_item_commands_logged_or_blocked() {
     let inv = s.ship.lock().unwrap().player_inventory(GC_BOB).unwrap();
     assert_eq!(
         (inv.len(), inv[0].kind, inv[0].id.as_str()),
-        (1, "weapon", "00010005")
+        (1, "Saber", "00010005")
     );
+}
+
+/// 6x5D: `amount` Meseta dropped as item `id` on floor 1.
+fn meseta_drop(amount: u32, id: u32) -> Vec<u8> {
+    let mut item = [0u8; 0x14];
+    item[0] = 4;
+    item[12..16].copy_from_slice(&id.to_le_bytes());
+    item[16..20].copy_from_slice(&amount.to_le_bytes());
+    item_cmd(0x5D, 10, 0, &[(4, &[1, 0]), (16, &item)])
+}
+
+#[tokio::test]
+async fn more_meseta_than_anyone_can_carry_is_blocked() {
+    let s = start().await;
+    s.ship.lock().unwrap().item_enforce = true;
+    let (mut a, mut b, _c) = game_of_two(&s).await;
+    a.send(&meseta_drop(1_000_000, 0x0001_0000)).await;
+    a.send(&meseta_drop(500, 0x0001_0001)).await;
+    let (_, body) = b.recv().await;
+    assert_eq!(body[0x20..0x24], 500u32.to_le_bytes(), "only the second");
+    b.expect_silence().await;
+}
+
+#[tokio::test]
+async fn a_joinable_quest_lets_players_in_and_sends_them_its_state() {
+    let s = start().await;
+    let (_dir, idx) = quest_index();
+    s.ship.lock().unwrap().quests = idx;
+    let (mut a, mut c, _) = pair(&s).await;
+    a.send(&create_game(b"\tEq", b"", 0, 2)).await;
+    assert_eq!(a.recv().await.0.command, 0x64);
+    done_loading(&mut a).await;
+    assert_eq!(c.recv().await.0.command, 0x69);
+    a.send(&menu_choice(gc_quest::QUESTS_EP2, 61)).await;
+    for _ in 0..4 {
+        a.recv().await; // 0x44 and one chunk for each file
+    }
+    c.send(&select_game(1, b"")).await;
+    expect_message_box(&mut c, "quest").await; // not while it starts
+    a.send(&packet(0xAC, 0, &[])).await;
+    assert_eq!(a.recv().await.0.command, 0xAC);
+    a.send(&meseta_drop(500, 0x0001_0000)).await;
+    a.send(&item_cmd(0x75, 3, 0, &[(4, &[0x23, 0x01])])).await;
+
+    a.send(&gc::header_only(0x8A, 0)).await; // round trip so all of that is applied
+    assert_eq!(a.recv().await.0.command, 0x8A);
+    c.send(&select_game(1, b"")).await;
+    assert_eq!(c.recv().await.0.command, 0x64);
+    assert_eq!(a.recv().await.0.command, 0x65);
+    // A's client announces itself to the newcomer; the server keeps it for later.
+    const LEN: usize = rappy_protocol::gc_sync::PLAYER_LEN;
+    let mut me = vec![0u8; LEN];
+    me[0] = 0x70;
+    me[4..8].copy_from_slice(&(LEN as u32).to_le_bytes());
+    a.send(&packet(0x6D, 1, &me)).await;
+    assert_eq!(c.recv().await.0.command, 0x6D);
+
+    c.send(&packet(0x6F, 0, &[])).await;
+    assert_eq!(c.recv().await.0.command, 0xB1);
+    c.send(&packet(0x99, 0, &[])).await;
+    for command in [0x44, 0x13, 0x44, 0x13] {
+        assert_eq!(c.recv().await.0.command, command);
+    }
+    c.send(&packet(0xAC, 0, &[])).await;
+    assert_eq!(c.recv().await.0.command, 0x1D);
+    assert_eq!(c.recv().await.0.command, 0xAC);
+    a.expect_silence().await; // it already plays
+    c.send(&packet(0x1D, 0, &[])).await;
+    // The made-up quest has no map: only the items, the changed quest flag, and A.
+    let (h, body) = c.recv().await;
+    assert_eq!((h.command, h.flags, body[0]), (0x6D, 1, 0x6D));
+    let (h, body) = c.recv().await;
+    assert_eq!((h.command, h.flags), (0x6D, 1));
+    assert_eq!(body[..10], [0x75, 3, 0, 0, 0x23, 1, 0, 0, 0, 0]);
+    let (h, body) = c.recv().await;
+    assert_eq!((h.command, body[0]), (0x6D, 0x70));
+    c.send(&packet(0x1D, 0, &[])).await;
+    c.expect_silence().await; // once
+}
+
+/// Drops made by the server, against the operator's imported data (skipped without it).
+#[tokio::test]
+async fn the_server_rolls_drops_once_per_enemy() {
+    let content =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/server/content");
+    let Some(maps) = rappy_server::map::MapFiles::load(&content).unwrap() else {
+        return;
+    };
+    let s = start().await;
+    {
+        let mut ship = s.ship.lock().unwrap();
+        ship.maps = Some(maps);
+        ship.drop_tables = rappy_server::loot::DropTables::load(&content).unwrap();
+        ship.drops.server = true;
+        ship.drops.drop_rate = 1000.0;
+    }
+    let (mut a, mut b, _c) = game_of_two(&s).await;
+    let request = |entity: u16| {
+        let fields: [(usize, &[u8]); 3] = [(4, &[1, 0]), (6, &entity.to_le_bytes()), (0x14, &[1])];
+        packet(0x62, 0, &item_cmd(0x60, 6, 0, &fields)[4..])
+    };
+    // The first 20 are the people in the city.
+    for entity in 20..50 {
+        b.send(&request(entity)).await;
+    }
+    b.send(&gc::header_only(0x8A, 0)).await; // marks the end of the answers
+    let mut seen = 0;
+    loop {
+        let (h, body) = b.recv().await;
+        if h.command == 0x8A {
+            break;
+        }
+        assert_eq!((h.command, body[0], body[5]), (0x60, 0x5F, 1));
+        assert_eq!(a.recv().await.1, body, "everyone sees the same item");
+        assert_eq!(body[0x20..0x24], (0xCC00_0000u32 + seen).to_le_bytes());
+        seen += 1;
+    }
+    assert!(seen >= 15, "nearly every enemy drops at this rate: {seen}");
+    let on_floor = s.ship.lock().unwrap().admin_snapshot().teams[0].floor_items;
+    assert_eq!(on_floor, seen as usize);
+    for entity in 20..50 {
+        b.send(&request(entity)).await; // each only once
+    }
+    a.send(&item_cmd(0x5F, 11, 0, &[(4, &[1, 1])])).await; // nor the leader's own drops
+    a.expect_silence().await;
+    b.expect_silence().await;
 }

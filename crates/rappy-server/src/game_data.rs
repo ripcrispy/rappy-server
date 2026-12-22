@@ -56,7 +56,7 @@ pub fn import(source: &Path, content_dir: &Path) -> Result<ImportReport, String>
     Ok(report)
 }
 
-/// newserv's JSON with `//` comment lines (and trailing commas, which it also accepts) made strict.
+/// newserv's JSON with `//` comment lines, trailing commas and `0x` numbers (which it also accepts) made strict.
 pub fn parse_json(text: &str) -> Result<serde_json::Value, String> {
     let lines: Vec<&str> = text
         .lines()
@@ -80,48 +80,130 @@ pub fn parse_json(text: &str) -> Result<serde_json::Value, String> {
                 continue;
             }
         }
+        if c == '0' && !in_string && chars.get(i + 1) == Some(&'x') {
+            let digits: String = chars[i + 2..]
+                .iter()
+                .take_while(|c| c.is_ascii_hexdigit())
+                .collect();
+            let n = u64::from_str_radix(&digits, 16).map_err(|e| format!("0x{digits}: {e}"))?;
+            strict.push_str(&n.to_string());
+            i += 2 + digits.len();
+            continue;
+        }
         strict.push(c);
         i += 1;
     }
     serde_json::from_str(&strict).map_err(|e| e.to_string())
 }
 
-/// Item names by their first three bytes (newserv `names-v3.json`: "000100": "Saber").
+/// What to call items: names by their first three bytes (newserv `names-v3.json`: "000100": "Saber"), and the class
+/// of each weapon (`WeaponKind` in the item parameter table), which its bytes do not tell for rares.
 #[derive(Debug, Default)]
-pub struct ItemNames(HashMap<[u8; 3], String>);
+pub struct ItemNames {
+    names: HashMap<[u8; 3], String>,
+    weapons: HashMap<[u8; 3], u8>,
+}
+
+/// Weapon classes by `WeaponKind`.
+const WEAPON_CLASSES: [&str; 19] = [
+    "Knuckle",
+    "Saber",
+    "Sword",
+    "Dagger",
+    "Partisan",
+    "Slicer",
+    "Handgun",
+    "Rifle",
+    "Mechgun",
+    "Shot",
+    "Cane",
+    "Rod",
+    "Wand",
+    "Claw",
+    "Double saber",
+    "Twin sword",
+    "Katana",
+    "Launcher",
+    "Card",
+];
+
+/// `"000100"` as three bytes.
+fn item_code(code: &str) -> Option<[u8; 3]> {
+    let [0, a, b, c] = u32::from_str_radix(code, 16).ok()?.to_be_bytes() else {
+        return None;
+    };
+    (code.len() == 6).then_some([a, b, c])
+}
+
+/// A JSON object from `<content_dir>/tables/`; None if it has not been imported.
+fn table(content_dir: &Path, file: &str) -> Result<Option<serde_json::Value>, String> {
+    let path = content_dir.join("tables").join(file);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let json = parse_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !json.is_object() {
+        return Err(format!("{}: not a JSON object", path.display()));
+    }
+    Ok(Some(json))
+}
 
 impl ItemNames {
-    /// From `<content_dir>/tables/names-v3.json`; empty if it has not been imported.
+    /// From the imported tables; empty without them.
     pub fn load(content_dir: &Path) -> Result<Self, String> {
-        let path = content_dir.join("tables").join("names-v3.json");
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        let json = parse_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let map = json
-            .as_object()
-            .ok_or_else(|| format!("{}: not a JSON object", path.display()))?;
-        let mut names = HashMap::with_capacity(map.len());
-        for (code, name) in map {
-            let (Some(name), Ok(n)) = (name.as_str(), u32::from_str_radix(code, 16)) else {
-                continue;
-            };
-            if code.len() == 6 {
-                let [_, a, b, c] = n.to_be_bytes();
-                names.insert([a, b, c], name.to_string());
-            }
+        let mut out = Self::default();
+        if let Some(json) = table(content_dir, "names-v3.json")? {
+            let map = json.as_object().into_iter().flatten();
+            out.names = map
+                .filter_map(|(code, name)| Some((item_code(code)?, name.as_str()?.to_string())))
+                .collect();
         }
-        Ok(Self(names))
+        if let Some(json) = table(content_dir, "item-parameter-table-gc-v3.json")? {
+            let items = json["Items"].as_object().into_iter().flatten();
+            out.weapons = items
+                .filter_map(|(code, item)| {
+                    let class = u8::try_from(item.get("WeaponKind")?.as_u64()?).ok()?;
+                    Some((item_code(code)?, class))
+                })
+                .collect();
+        }
+        Ok(out)
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.names.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.names.is_empty()
+    }
+
+    /// (icon, type) of an item for the console: the icon is one of sword, gun, cane, armor, shield, unit, mag, disk,
+    /// tool and meseta.
+    pub fn kind(&self, item: &[u8; 0x14]) -> (&'static str, &'static str) {
+        match (item[0], item[1]) {
+            (0, group) => {
+                let known = self.weapons.get(&[0, item[1], item[2]]).copied();
+                // Ordinary weapons are grouped by class, starting with sabers.
+                let class = known.unwrap_or(if group <= 12 { group } else { u8::MAX });
+                let icon = match class {
+                    6..=9 | 17 => "gun",
+                    10..=12 | 18 => "cane",
+                    _ => "sword",
+                };
+                let label = WEAPON_CLASSES.get(usize::from(class));
+                (icon, label.copied().unwrap_or("Weapon"))
+            }
+            (1, 1) => ("armor", "Armor"),
+            (1, 2) => ("shield", "Shield"),
+            (1, _) => ("unit", "Unit"),
+            (2, _) => ("mag", "Mag"),
+            (3, 2) => ("disk", "Technique disk"),
+            (4, _) => ("meseta", "Meseta"),
+            _ => ("tool", "Tool"),
+        }
     }
 
     /// The name of an item, from its first three bytes; Meseta by its type.
@@ -129,7 +211,9 @@ impl ItemNames {
         if item[0] == 4 {
             return Some("Meseta");
         }
-        self.0.get(&[item[0], item[1], item[2]]).map(String::as_str)
+        self.names
+            .get(&[item[0], item[1], item[2]])
+            .map(String::as_str)
     }
 }
 
@@ -138,10 +222,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn item_kinds() {
+        let mut names = ItemNames::default();
+        names.weapons.insert([0, 0x20, 1], 17);
+        let kind = |a, b, c| {
+            let mut i = [0; 0x14];
+            (i[0], i[1], i[2]) = (a, b, c);
+            names.kind(&i)
+        };
+        assert_eq!(kind(0, 0x20, 1), ("gun", "Launcher"));
+        assert_eq!(kind(0, 6, 0), ("gun", "Handgun"));
+        assert_eq!(kind(0, 0x33, 0), ("sword", "Weapon"), "unknown rare");
+        assert_eq!(kind(1, 2, 0), ("shield", "Shield"));
+        assert_eq!(kind(3, 2, 0).0, "disk");
+    }
+
+    #[test]
     fn newserv_json_and_names() {
-        let v =
-            parse_json("{\n  // a comment\n  \"a\": [1, 2,],\n  \"b\": \"x, }\",\n}\n").unwrap();
-        assert_eq!(v["a"][1], 2);
+        let v = parse_json(
+            "{\n  // a comment\n  \"a\": [1, 2,],\n  \"b\": \"x, }\",\n  \"c\": -0x1F\n}\n",
+        )
+        .unwrap();
+        assert_eq!((&v["a"][1], &v["c"]), (&2.into(), &(-31).into()));
         assert_eq!(v["b"], "x, }", "commas inside strings are kept");
 
         let dir = tempfile::tempdir().unwrap();

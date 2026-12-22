@@ -15,6 +15,8 @@ registrations_per_ip_per_day = 3
 | Tab | Shows |
 |---|---|
 | Online | Players, teams, running quests, lobbies and the lobby event. Names only: no addresses or guild cards. Refreshes every 30 seconds. |
+| Players | Characters by level, with a page for each: class, Section ID, time played here, Challenge times |
+| Challenge | The fastest teams for each stage |
 | How to connect | Dolphin steps and an Action Replay code for this server, with a Copy button |
 | Register | Makes an account with a serial number and access key, shown once |
 
@@ -42,7 +44,8 @@ bind = "127.0.0.1:8090"     # this machine only, unless allow_remote = true
 | Tab | Has |
 |---|---|
 | Players & teams | Who is online: character, lobby or team, map, quest. Buttons to message, unstick, kick, mute and ban. |
-| Items | A player's tracked inventory, and suspicious item activity |
+| Items | A player's tracked inventory and Meseta, and suspicious item activity |
+| Accounts | Search by account, character, serial or guild card. Suspend, ban, mute, make moderator, or replace a lost access key. |
 | Console | The live log, and a command line with autocomplete and history. `help` lists the commands. |
 | Config | The config file with Check and Save. The old file is kept as `.bak`. |
 

@@ -1,9 +1,11 @@
-//! The public site: an Online page (players, teams and lobbies now, without addresses or guild cards) and a Register
-//! page where a visitor picks a name and gets a new account with a GameCube licence (serial and access key), shown
+//! The public site: an Online page (players, teams and lobbies now, without addresses or guild cards), characters and
+//! their profiles, Challenge rankings, and a Register page where a visitor picks a name and gets a new account with a GameCube licence (serial and access key), shown
 //! once. A small HTTP/1.1 subset, one request per connection, no cookies; one small script (Copy buttons). It is plain HTTP: when it is
 //! reachable from outside, put an HTTPS reverse proxy in front (the per-IP quota then needs the proxy to be the only
 //! client sharing an address, see TD-31).
 
+use crate::challenge::{self, Ranked};
+use crate::characters::{self, Summary};
 use crate::gc::Db;
 use crate::http::{self, Request, escape};
 use crate::identity::{self, IdentityError};
@@ -120,6 +122,23 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 .admin_snapshot();
             shell(200, site, host, Tab::Online, &online(&snapshot))
         }
+        ("GET", "/players") => match read(site, |c| characters::top(c, PLAYERS_MAX)).await {
+            Some(list) => shell(200, site, host, Tab::Players, &players(&list)),
+            None => unavailable(site, host),
+        },
+        ("GET", "/challenge") => match read(site, |c| challenge::rankings(c, RUNS_PER_STAGE)).await
+        {
+            Some(runs) => shell(200, site, host, Tab::Challenge, &rankings(&runs)),
+            None => unavailable(site, host),
+        },
+        ("GET", path) if path.starts_with("/player/") => {
+            let id = path["/player/".len()..].parse::<i64>().unwrap_or(0);
+            match read(site, move |c| characters::public(c, id)).await {
+                Some(Some(c)) => shell(200, site, host, Tab::Players, &profile(&c)),
+                Some(None) => shell(404, site, host, Tab::Players, "<p>No such character.</p>"),
+                None => unavailable(site, host),
+            }
+        }
         ("GET", "/register") => page(200, site, host, &form("", "")),
         ("GET", "/connect") => shell(200, site, host, Tab::Connect, &connect(site.login)),
         ("POST", "/register") => register(&req.body, ip, site, host).await,
@@ -139,6 +158,132 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             "<p>Not found. <a href=\"/\">Who is online</a> or <a href=\"/register\">register</a>.</p>",
         ),
     }
+}
+
+/// Characters on the Players page.
+const PLAYERS_MAX: usize = 100;
+const RUNS_PER_STAGE: u32 = 5;
+
+/// Read from the database off the async runtime; None (logged) if that fails.
+async fn read<T: Send + 'static>(
+    site: &Site,
+    f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
+) -> Option<T> {
+    let db = site.db.clone();
+    tokio::task::spawn_blocking(move || f(&db.lock().unwrap_or_else(|e| e.into_inner())))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()))
+        .inspect_err(|e| warn!(error = %e, "web page: database read failed"))
+        .ok()
+}
+
+fn unavailable(site: &Site, host: &str) -> Vec<u8> {
+    let text = "<p>Something went wrong. Try again later.</p>";
+    shell(500, site, host, Tab::None, text)
+}
+
+/// "3 h 20 min".
+fn hours(seconds: u32) -> String {
+    match (seconds / 3600, seconds / 60 % 60) {
+        (0, m) => format!("{m} min"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// `2026-12-20`.
+fn day(at: i64) -> String {
+    let (y, m, d, ..) = crate::clock::utc(at);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The Players page: characters by level. No account names, serials or guild cards.
+fn players(list: &[Summary]) -> String {
+    if list.is_empty() {
+        return "<h2>Characters</h2><p class=\"muted\">Nobody has played here yet.</p>".into();
+    }
+    let rows: String = list
+        .iter()
+        .map(|c| {
+            format!(
+                "<tr><td><a href=\"/player/{}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                c.id,
+                escape(&c.name),
+                c.level,
+                c.class,
+                c.section_id,
+                hours(c.play_seconds),
+                day(c.updated_at)
+            )
+        })
+        .collect();
+    format!(
+        "<h2>Characters</h2><div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>Level</th><th>Class</th>\
+         <th>Section ID</th><th>Time played here</th><th>Last seen</th></tr></thead><tbody>{rows}</tbody></table>\
+         </div><p class=\"muted\">The {PLAYERS_MAX} highest levels.</p>"
+    )
+}
+
+/// One character's page.
+fn profile(c: &Summary) -> String {
+    let tile = |label: &str, value: &str| {
+        format!(
+            "<div class=\"card stat\"><div class=\"value\">{value}</div><div class=\"muted\">{label}</div></div>"
+        )
+    };
+    let times = if c.challenge.is_empty() {
+        "<p class=\"muted\">No stage finished online yet.</p>".into()
+    } else {
+        let chips: String = c
+            .challenge
+            .iter()
+            .map(|&(stage, t)| {
+                let (stage, time) = (challenge::stage_name(stage), challenge::time_text(t.into()));
+                format!("<span class=\"chip\">{stage} · {time}</span>")
+            })
+            .collect();
+        format!("<div class=\"chips\">{chips}</div>")
+    };
+    format!(
+        "<h2>{}</h2><div class=\"stats\">{}{}{}{}</div>\
+         <h2>Best online Challenge times</h2>{times}\
+         <p class=\"muted\">First seen {}, last seen {}. <a href=\"/players\">All characters</a></p>",
+        escape(&c.name),
+        tile("level", &c.level.to_string()),
+        tile("class", c.class),
+        tile("Section ID", c.section_id),
+        tile("played here", &hours(c.play_seconds)),
+        day(c.first_seen),
+        day(c.updated_at),
+    )
+}
+
+/// The Challenge page: the fastest runs of each stage.
+fn rankings(runs: &[Ranked]) -> String {
+    if runs.is_empty() {
+        return "<h2>Challenge mode</h2><p class=\"muted\">No stage has been finished here yet.</p>"
+            .into();
+    }
+    let mut html = String::from("<h2>Challenge mode: fastest teams</h2><div class=\"cards\">");
+    for stage in runs.chunk_by(|a, b| a.stage == b.stage) {
+        let list: String = stage
+            .iter()
+            .map(|r| {
+                format!(
+                    "<li><b>{}</b> {}<div class=\"muted\">{}</div></li>",
+                    r.time,
+                    escape(&r.players.join(", ")),
+                    day(r.at)
+                )
+            })
+            .collect();
+        html.push_str(&format!(
+            "<div class=\"card\"><h3>{}</h3><ol>{list}</ol></div>",
+            stage[0].stage
+        ));
+    }
+    html.push_str("</div>");
+    html
 }
 
 async fn register(body: &[u8], ip: IpAddr, site: &Site, host: &str) -> Vec<u8> {
@@ -196,12 +341,7 @@ async fn register(body: &[u8], ip: IpAddr, site: &Site, host: &str) -> Vec<u8> {
             );
         }
     };
-    let shown = format!(
-        "{:02}-{:04}-{:04}",
-        serial / 100_000_000,
-        serial / 10_000 % 10_000,
-        serial % 10_000
-    );
+    let shown = identity::serial_text(serial);
     info!(%ip, account = %name, serial = %shown, "account registered on the web page");
     page(
         200,
@@ -293,6 +433,8 @@ fn form(name: &str, error: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Online,
+    Players,
+    Challenge,
     Connect,
     Register,
     None,
@@ -360,8 +502,10 @@ fn shell(status: u16, site: &Site, host: &str, active: Tab, content: &str) -> Ve
          <link rel=\"icon\" href=\"/icon.png\"><link rel=\"stylesheet\" href=\"/style.css\">\
          <script src=\"/site.js\" defer></script></head><body>\
          <header><img src=\"/icon.png\" alt=\"\" width=\"36\" height=\"36\"><h1>{name}</h1>{admin}</header>\
-         <main><nav class=\"links\">{}{}{}</nav>{content}</main></body></html>",
+         <main><nav class=\"links\">{}{}{}{}{}</nav>{content}</main></body></html>",
         tab(Tab::Online, "/", "Online"),
+        tab(Tab::Players, "/players", "Players"),
+        tab(Tab::Challenge, "/challenge", "Challenge"),
         tab(Tab::Connect, "/connect", "How to connect"),
         tab(Tab::Register, "/register", "Register"),
     );
@@ -731,6 +875,7 @@ mod tests {
             class: Some("HUmar".into()),
             section_id: None,
             muted: true,
+            meseta: Some(5),
             item_warnings: 3,
         };
         let s = crate::ship::Snapshot {
@@ -750,6 +895,8 @@ mod tests {
                 locked: true,
                 solo: false,
                 floor_items: 0,
+                enemies: None,
+                server_drops: false,
                 players: vec![42_000_001, 42_000_002],
                 quest: Some(QuestView {
                     number: 1,
@@ -834,6 +981,44 @@ mod tests {
             identity::verify_gc_license(&db, serial, key).unwrap(),
             identity::GcCheck::Ok { .. }
         ));
+
+        // A character of that account, and a stage it finished.
+        {
+            let mut conn = db.lock().unwrap();
+            let src = characters::Source {
+                serial,
+                profile: "t",
+                sub_version: 1,
+                format: 3,
+            };
+            let mut data = vec![0u8; characters::STORED_LEN];
+            data[0x370..0x377].copy_from_slice(b"\tE<Ash>");
+            characters::save_gc_character(&conn, &src, &data).unwrap();
+            let run = challenge::Run {
+                stage: 51,
+                seconds: 754,
+                server_seconds: 800,
+                players: vec![(1, "<Ash>".into())],
+            };
+            challenge::save(&mut conn, &run).unwrap();
+        }
+        let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: t\r\n\r\n");
+        let list = request(addr, &get("/players")).await;
+        assert!(
+            list.contains("<a href=\"/player/1\">&lt;Ash&gt;</a>"),
+            "{list}"
+        );
+        assert!(!list.contains("Ragol") && !list.contains(&serial.to_string()));
+        assert!(request(addr, &get("/player/1")).await.contains("HUmar"));
+        assert!(
+            request(addr, &get("/player/9"))
+                .await
+                .starts_with("HTTP/1.1 404 ")
+        );
+        let ranks = request(addr, &get("/challenge")).await;
+        assert!(
+            ranks.contains("1c1") && ranks.contains("0:12:34") && ranks.contains("&lt;Ash&gt;")
+        );
 
         let taken = request(addr, &post("ragol")).await;
         assert!(taken.starts_with("HTTP/1.1 409 ") && taken.contains("value=\"ragol\""));

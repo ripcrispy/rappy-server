@@ -49,6 +49,41 @@ pub fn set_role(
     )
 }
 
+/// Suspend an account (no logins until it is active again; an online player is disconnected) or lift that.
+pub fn set_suspended(
+    conn: &mut Connection,
+    actor: &str,
+    username: &str,
+    suspended: bool,
+) -> Result<(), ModerationError> {
+    let (action, status) = if suspended {
+        ("suspend", "suspended")
+    } else {
+        ("activate", "active")
+    };
+    let sql = "UPDATE accounts SET status = ?2 WHERE username = ?1";
+    apply(conn, actor, action, username, "", sql, &[&status])
+}
+
+/// Replace a lost access key (`identity::replace_access_key`). Returns the account and the new key.
+pub fn replace_access_key(
+    conn: &mut Connection,
+    actor: &str,
+    serial: u32,
+) -> Result<(String, String), crate::identity::IdentityError> {
+    let tx = conn.transaction()?;
+    let key = crate::identity::replace_access_key(&tx, serial)?;
+    let username: String = tx.query_row(
+        "SELECT a.username FROM accounts a JOIN gc_licenses l ON l.account_id = a.id WHERE l.serial = ?1",
+        [serial],
+        |r| r.get(0),
+    )?;
+    let detail = crate::identity::serial_text(serial);
+    audit(&tx, actor, "replace-key", &username, &detail)?;
+    tx.commit()?;
+    Ok((username, key))
+}
+
 /// (username, role) of an account by id (= guild card number).
 pub fn account(conn: &Connection, id: u32) -> rusqlite::Result<Option<(String, String)>> {
     conn.query_row(

@@ -378,7 +378,11 @@ mod tray {
                 .args([
                     "-NoProfile",
                     "-Command",
-                    &format!("{script}; (Get-Location).Path; (Get-Command rs).Definition"),
+                    // Written directly: PowerShell wraps its normal output at the console width.
+                    &format!(
+                        "{script}; [Console]::Out.WriteLine((Get-Location).Path); \
+                         [Console]::Out.WriteLine((Get-Command rs).Definition)"
+                    ),
                 ])
                 .output()
                 .unwrap();
@@ -389,8 +393,11 @@ mod tray {
                 String::from_utf8_lossy(&out.stderr)
             );
             assert!(text.contains("Rappy admin prompt"), "{text}");
+            // PowerShell expands a short temp path (C:\Users\RUNNER~1), so compare only the end of it.
+            let folder = Path::new(dir.path().file_name().unwrap()).join("Rappy's server");
             assert!(
-                text.contains(&server.display().to_string()),
+                text.lines()
+                    .any(|l| l.trim_end().ends_with(&folder.display().to_string())),
                 "changed folder: {text}"
             );
             assert!(

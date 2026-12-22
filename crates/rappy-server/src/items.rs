@@ -6,8 +6,13 @@
 //! inventory from its slot's counter (consumed only for the game's creator, as newserv), and every ID a client creates
 //! later (drops, purchases, rewards) raises that counter.
 //!
-//! shortcut: not tracked are Meseta and what using items or feeding mags does to item data (only that they are
-//! consumed); stack limits are newserv's GC defaults. Upgrade with the item tables (server-side drops, slice 3).
+//! Meseta: what a player carries is an estimate, because a GameCube client reports neither bank withdrawals nor what
+//! a shop paid. Certain is only that nobody carries more than 999,999; handing out more than the player brought,
+//! received and could have had in a full bank is reported but never blocked.
+//!
+//! shortcut: not tracked is what using items or feeding mags does to item data (only that they are consumed), and
+//! nothing is in Challenge and battle quests, which hand out their own equipment (newserv has it from templates).
+//! Stack limits are newserv's GC defaults.
 
 use std::collections::HashMap;
 
@@ -15,6 +20,10 @@ pub type Item = [u8; 0x14];
 
 const TOOL: u8 = 3;
 const MESETA: u8 = 4;
+/// Most Meseta a player can carry, and a bank can hold.
+pub const MESETA_MAX: u32 = 999_999;
+/// First ID of items the server creates (newserv `next_game_item_id`), clear of the clients' ranges.
+const SERVER_IDS: u32 = 0xCC00_0000;
 const INVENTORY_MAX: usize = 30;
 /// newserv `ItemStackLimits` for GC (`ToolLimits`): the stack size of each tool type (item byte 1); 1 = not stackable.
 const TOOL_LIMITS: [u8; 18] = [
@@ -25,6 +34,40 @@ const CLIENT_IDS: std::ops::Range<u32> = 0x0001_0001..0x0081_0000;
 
 pub fn item_id(item: &Item) -> u32 {
     u32::from_le_bytes([item[12], item[13], item[14], item[15]])
+}
+
+/// Meseta an item stands for (0 for anything else).
+pub fn meseta(item: &Item) -> u32 {
+    if item[0] == MESETA {
+        u32::from_le_bytes([item[16], item[17], item[18], item[19]])
+    } else {
+        0
+    }
+}
+
+/// Make a tool a single one: stackable tools carry their number, others 0.
+pub fn set_single(item: &mut Item) {
+    if item[0] == TOOL {
+        item[5] = u8::from(max_stack(item) > 1);
+    }
+}
+
+/// Split a 0x60/0x62/0x6C/0x6D payload into its subcommands (size byte 0 = extended, u32 size at 4).
+pub fn subcommands(payload: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = payload;
+    std::iter::from_fn(move || {
+        if rest.len() < 4 {
+            return None;
+        }
+        let len = match rest[1] {
+            0 => u32_at(rest, 4).map_or(rest.len(), |n| n as usize),
+            words => usize::from(words) * 4,
+        }
+        .clamp(4, rest.len());
+        let (sub, tail) = rest.split_at(len);
+        rest = tail;
+        Some(sub)
+    })
 }
 
 fn max_stack(item: &Item) -> u8 {
@@ -56,19 +99,52 @@ pub struct Problem {
     pub race: bool,
 }
 
-fn suspicious(reason: impl Into<String>) -> Problem {
+pub fn suspicious(reason: impl Into<String>) -> Problem {
     Problem {
         reason: reason.into(),
         race: false,
     }
 }
 
+pub fn race(reason: impl Into<String>) -> Problem {
+    Problem {
+        reason: reason.into(),
+        race: true,
+    }
+}
+
+/// An item lying in a game.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloorItem {
+    pub floor: u32,
+    pub x: f32,
+    pub z: f32,
+    pub item: Item,
+}
+
+/// A player's Meseta in this game.
+#[derive(Debug, Clone, Copy, Default)]
+struct Purse {
+    /// What the player probably carries.
+    have: u32,
+    /// Brought into the game and received since.
+    income: u64,
+    given: u64,
+    reported: bool,
+}
+
 #[derive(Debug)]
 pub struct Tracker {
-    /// Floor items by ID: (floor, item).
-    floor: HashMap<u32, (u32, Item)>,
+    /// Floor items by ID.
+    floor: HashMap<u32, FloorItem>,
     inventories: [Option<Vec<Item>>; 4],
+    purses: [Purse; 4],
     next_id: [u32; 4],
+    next_server_id: u32,
+    /// The running quest hands out its own equipment: nothing is tracked.
+    paused: bool,
+    /// Something unlikely but not provable; taken by the caller with `take_notice`.
+    notice: Option<String>,
 }
 
 impl Default for Tracker {
@@ -76,7 +152,11 @@ impl Default for Tracker {
         Self {
             floor: HashMap::new(),
             inventories: Default::default(),
+            purses: Default::default(),
             next_id: std::array::from_fn(|c| 0x0001_0000 + ((c as u32) << 21)),
+            next_server_id: SERVER_IDS,
+            paused: false,
+            notice: None,
         }
     }
 }
@@ -89,6 +169,10 @@ fn u16_at(b: &[u8], at: usize) -> Option<u32> {
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn f32_at(b: &[u8], at: usize) -> Option<f32> {
+    u32_at(b, at).map(f32::from_bits)
 }
 
 fn item_at(b: &[u8], at: usize) -> Option<Item> {
@@ -117,9 +201,87 @@ impl Tracker {
         self.inventories[c] = Some(items);
     }
 
+    /// The Meseta a player entered with.
+    pub fn set_meseta(&mut self, client: u8, amount: u32) {
+        if let Some(p) = self.purses.get_mut(usize::from(client)) {
+            *p = Purse {
+                have: amount,
+                income: amount.into(),
+                ..Purse::default()
+            };
+        }
+    }
+
+    /// The Meseta a player probably carries (see the module comment).
+    pub fn meseta(&self, client: u8) -> u32 {
+        self.purses.get(usize::from(client)).map_or(0, |p| p.have)
+    }
+
+    /// A joiner's client has numbered its inventory and goes on from there (newserv `on_6F`).
+    pub fn loaded(&mut self, client: u8) {
+        let ids = self.inventory(client).unwrap_or_default().iter();
+        for id in ids.map(item_id).collect::<Vec<_>>() {
+            self.seen(id);
+        }
+    }
+
     pub fn leave(&mut self, client: u8) {
         if let Some(inv) = self.inventories.get_mut(usize::from(client)) {
             *inv = None;
+        }
+    }
+
+    /// A quest starts, or a Challenge stage is tried again: the floors are cleared. `own_equipment`: it is a
+    /// Challenge or battle quest.
+    pub fn quest_started(&mut self, own_equipment: bool) {
+        self.floor.clear();
+        self.paused = own_equipment;
+    }
+
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
+    pub fn next_ids(&self) -> [u32; 4] {
+        self.next_id
+    }
+
+    pub fn on_floors(&self) -> impl Iterator<Item = &FloorItem> {
+        self.floor.values()
+    }
+
+    /// Put an item the server rolled on a floor; returns it with its ID.
+    pub fn server_drop(&mut self, floor: u32, x: f32, z: f32, mut item: Item) -> Item {
+        item[12..16].copy_from_slice(&self.next_server_id.to_le_bytes());
+        self.next_server_id += 1;
+        self.put(FloorItem { floor, x, z, item });
+        item
+    }
+
+    fn put(&mut self, f: FloorItem) {
+        self.floor.insert(item_id(&f.item), f);
+    }
+
+    fn earn(&mut self, client: u8, amount: u32) {
+        if let Some(p) = self.purses.get_mut(usize::from(client)) {
+            p.have = p.have.saturating_add(amount).min(MESETA_MAX);
+            p.income += u64::from(amount);
+        }
+    }
+
+    /// Meseta passed on to others (dropped or traded away).
+    pub fn hand_out(&mut self, client: u8, amount: u32) {
+        let Some(p) = self.purses.get_mut(usize::from(client)) else {
+            return;
+        };
+        p.given += u64::from(amount);
+        if p.given > p.income + u64::from(MESETA_MAX) && !p.reported {
+            p.reported = true;
+            self.notice = Some(format!(
+                "handed out {} Meseta after bringing and receiving {} (more than a full bank on top; shop sales are \
+                 not visible)",
+                p.given, p.income
+            ));
         }
     }
 
@@ -132,10 +294,13 @@ impl Tracker {
     }
 
     /// Whether `client` has `item` (matched by its data, not its ID: on GC trade lists carry no IDs) in at least
-    /// that quantity. Meseta is not tracked, so it always passes.
+    /// that quantity. Meseta passes up to what anyone can carry.
     pub fn owns(&self, client: u8, item: &Item) -> bool {
-        if item[0] == MESETA {
+        if self.paused {
             return true;
+        }
+        if item[0] == MESETA {
+            return meseta(item) <= MESETA_MAX;
         }
         self.inventory(client).is_some_and(|inv| {
             inv.iter().any(|have| {
@@ -194,6 +359,7 @@ impl Tracker {
     /// Add an item to an inventory, onto a stack of the same kind if it stacks (newserv `add_item`).
     fn give(&mut self, client: u8, item: Item) -> Result<(), Problem> {
         if item[0] == MESETA {
+            self.earn(client, meseta(&item));
             return Ok(());
         }
         let inv = self.inv(client)?;
@@ -208,10 +374,7 @@ impl Tracker {
             return Ok(());
         }
         if inv.len() >= INVENTORY_MAX {
-            return Err(Problem {
-                reason: "the inventory is full".into(),
-                race: true,
-            });
+            return Err(race("the inventory is full"));
         }
         inv.push(item);
         Ok(())
@@ -220,21 +383,16 @@ impl Tracker {
     /// Apply every subcommand of a 0x60/0x62/0x6C/0x6D payload from `sender` (already checked by `gc_subcmd`).
     /// On a problem the rest is not applied.
     pub fn apply(&mut self, sender: u8, leader: bool, payload: &[u8]) -> Result<(), Problem> {
-        let mut rest = payload;
-        while rest.len() >= 4 {
-            let len = match rest[1] {
-                0 => u32_at(rest, 4).map_or(rest.len(), |n| n as usize),
-                words => usize::from(words) * 4,
-            }
-            .clamp(4, rest.len());
-            let (sub, tail) = rest.split_at(len);
+        for sub in subcommands(payload) {
             self.apply_one(sender, leader, sub)?;
-            rest = tail;
         }
         Ok(())
     }
 
-    fn apply_one(&mut self, sender: u8, leader: bool, sub: &[u8]) -> Result<(), Problem> {
+    pub fn apply_one(&mut self, sender: u8, leader: bool, sub: &[u8]) -> Result<(), Problem> {
+        if self.paused {
+            return Ok(());
+        }
         let short = || suspicious(format!("6x{:02X} is too short", sub[0]));
         match sub[0] {
             // Equip, unequip: the item must be the player's.
@@ -257,15 +415,19 @@ impl Tracker {
             // Delete (sold, traded away, split off): 0xFFFFFFFF is Meseta.
             0x29 => {
                 let id = u32_at(sub, 4).ok_or_else(short)?;
+                let amount = u32_at(sub, 8).ok_or_else(short)?;
                 if id != 0xFFFF_FFFF {
-                    self.take(sender, id, u32_at(sub, 8).ok_or_else(short)?)?;
+                    self.take(sender, id, amount)?;
+                } else if let Some(p) = self.purses.get_mut(usize::from(sender)) {
+                    p.have = p.have.saturating_sub(amount);
                 }
             }
             // Drop a whole item on the floor.
             0x2A => {
                 let floor = u16_at(sub, 6).ok_or_else(short)?;
+                let (x, z) = f32_at(sub, 0x0C).zip(f32_at(sub, 0x14)).ok_or_else(short)?;
                 let item = self.take(sender, u32_at(sub, 8).ok_or_else(short)?, 0)?;
-                self.floor.insert(item_id(&item), (floor, item));
+                self.put(FloorItem { floor, x, z, item });
             }
             // Create an inventory item (quest rewards, a received trade).
             0x2B => {
@@ -286,16 +448,13 @@ impl Tracker {
                     u16_at(sub, 6).ok_or_else(short)?,
                     u32_at(sub, 8).ok_or_else(short)?,
                 );
-                let Some((_, item)) = self.floor.remove(&id) else {
-                    return Err(Problem {
-                        reason: format!(
-                            "item {id:08X} is not on floor {floor_no} (picked up already?)"
-                        ),
-                        race: true,
-                    });
+                let Some(found) = self.floor.remove(&id) else {
+                    return Err(race(format!(
+                        "item {id:08X} is not on floor {floor_no} (picked up already?)"
+                    )));
                 };
-                if let Err(e) = self.give(picker, item) {
-                    self.floor.insert(id, (floor_no, item));
+                if let Err(e) = self.give(picker, found.item) {
+                    self.put(found);
                     return Err(e);
                 }
             }
@@ -307,8 +466,16 @@ impl Tracker {
             0x5D => {
                 let floor = u16_at(sub, 4).ok_or_else(short)?;
                 let item = item_at(sub, 16).ok_or_else(short)?;
+                let (x, z) = f32_at(sub, 8).zip(f32_at(sub, 12)).ok_or_else(short)?;
+                let amount = meseta(&item);
+                if amount > MESETA_MAX {
+                    return Err(suspicious(format!(
+                        "dropped {amount} Meseta, more than anyone can carry"
+                    )));
+                }
+                self.hand_out(sender, amount);
                 self.seen(item_id(&item));
-                self.floor.insert(item_id(&item), (floor, item));
+                self.put(FloorItem { floor, x, z, item });
             }
             // Bought from a shop.
             0x5E => {
@@ -325,8 +492,9 @@ impl Tracker {
                 }
                 let floor = u32::from(*sub.get(4).ok_or_else(short)?);
                 let item = item_at(sub, 20).ok_or_else(short)?;
+                let (x, z) = f32_at(sub, 8).zip(f32_at(sub, 12)).ok_or_else(short)?;
                 self.seen(item_id(&item));
-                self.floor.insert(item_id(&item), (floor, item));
+                self.put(FloorItem { floor, x, z, item });
             }
             _ => {}
         }
@@ -490,14 +658,53 @@ mod tests {
             .is_ok(),
             "a non-stackable item is deleted whole"
         );
-        assert!(
-            t.owns(1, &{
-                let mut m = [0u8; 0x14];
-                m[0] = MESETA;
-                m
-            }),
-            "Meseta is not tracked"
+    }
+
+    fn money(amount: u32, id: u32) -> Item {
+        let mut m = [0u8; 0x14];
+        m[0] = MESETA;
+        m[16..20].copy_from_slice(&amount.to_le_bytes());
+        with_id(m, id)
+    }
+
+    #[test]
+    fn meseta_is_followed_and_impossible_amounts_stand_out() {
+        let mut t = Tracker::default();
+        t.join(0, vec![], true);
+        t.join(1, vec![], false);
+        t.set_meseta(0, 5000);
+        let drop = |amount, id| sub(0x5D, 10, 0, &[(4, &[2, 0]), (16, &money(amount, id))]);
+        t.apply(0, true, &drop(3000, A)).unwrap();
+        let spent = sub(0x29, 3, 0, &[(4, &[0xFF; 4]), (8, &3000u32.to_le_bytes())]);
+        t.apply(0, true, &spent).unwrap();
+        let pick = sub(0x59, 3, 1, &[(4, &[1, 0]), (8, &A.to_le_bytes())]);
+        t.apply(1, false, &pick).unwrap();
+        assert_eq!((t.meseta(0), t.meseta(1)), (2000, 3000));
+        assert!(t.apply(1, false, &pick).unwrap_err().race, "only once");
+        assert!(!t.apply(0, true, &drop(1_000_000, A + 1)).unwrap_err().race);
+        assert!(t.owns(0, &money(999_999, 0)) && !t.owns(0, &money(1_000_000, 0)));
+        // A full bank could explain this much, but not more.
+        t.apply(0, true, &drop(999_999, A + 1)).unwrap();
+        assert_eq!(t.take_notice(), None);
+        t.apply(0, true, &drop(5000, A + 2)).unwrap();
+        assert!(t.take_notice().unwrap().contains("handed out 1007999"));
+    }
+
+    #[test]
+    fn quests_with_their_own_equipment_are_not_tracked() {
+        let mut t = Tracker::default();
+        t.join(0, vec![], true);
+        t.server_drop(1, 0.0, 0.0, weapon(1));
+        t.quest_started(true);
+        assert_eq!(t.floor_items(), 0);
+        t.apply(0, true, &sub(0x2A, 6, 0, &[(8, &[9])])).unwrap();
+        assert!(t.owns(0, &weapon(3)));
+        t.quest_started(false);
+        assert_eq!(
+            item_id(&t.server_drop(1, 0.0, 0.0, weapon(1))),
+            SERVER_IDS + 1
         );
+        assert!(t.apply(0, true, &sub(0x2A, 6, 0, &[(8, &[9])])).is_err());
     }
 
     #[test]

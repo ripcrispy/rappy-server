@@ -12,6 +12,7 @@ rappy-server character list --account alice     # characters saved from play (re
 
 - The access key is read from stdin, so it stays out of shell history.
 - Only an Argon2id hash of it is stored.
+- A player lost their access key? Search for them in the admin console's Accounts tab and press **New access key**.
 
 ## Moderation
 

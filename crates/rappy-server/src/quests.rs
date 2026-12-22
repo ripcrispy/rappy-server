@@ -1,7 +1,8 @@
 //! Operator-supplied online quests: `<content_dir>/quests/quests.toml` lists them, with `.bin`/`.dat` files already
-//! in the client's online format (PRS-compressed, as newserv keeps them). The server never parses or alters quest
-//! files; it only sends them. Quest files are game data: they are never part of this repository.
+//! in the client's online format (PRS-compressed, as newserv keeps them). The server never alters quest files; it
+//! reads their maps (`map`) for item checks. Quest files are game data: they are never part of this repository.
 
+use crate::map::RawMap;
 use crate::quest_condition::Condition;
 use rappy_protocol::gc_quest;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,9 @@ struct Entry {
     /// Listed, but only startable when this holds for every player.
     #[serde(skip_serializing_if = "Option::is_none")]
     enabled_if: Option<String>,
+    /// Players may join a team while it plays this quest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    joinable: bool,
 }
 
 fn normal() -> Mode {
@@ -76,6 +80,10 @@ pub struct Quest {
     pub download: Option<(Vec<u8>, Vec<u8>)>,
     /// Per client language (0 Japanese, 1 English, 2 German, 3 French, 4 Spanish), ready to send; None = `bin`.
     pub bin_by_language: [Option<Vec<u8>>; LANGUAGES.len()],
+    /// Players may join a team while it plays this quest.
+    pub joinable: bool,
+    /// Its enemies and boxes; None if the files cannot be read (then drops are not checked in it).
+    pub map: Option<RawMap>,
 }
 
 /// Language letters in newserv's file names, indexed by the client's language number.
@@ -230,7 +238,17 @@ impl QuestIndex {
                     })?;
                 bin_by_language[i] = Some(read(path)?);
             }
+            let map = match e.mode {
+                Mode::Download => None,
+                _ => quest_map(&bin, &dat, e.episode)
+                    .inspect_err(|why| {
+                        tracing::warn!(quest = e.number, %why, "quest map not readable; its drops are not checked");
+                    })
+                    .ok(),
+            };
             quests.push(Arc::new(Quest {
+                joinable: e.joinable && e.mode == Mode::Normal,
+                map,
                 number: e.number,
                 episode: e.episode,
                 mode: e.mode,
@@ -292,6 +310,10 @@ impl QuestIndex {
 
     pub fn len(&self) -> usize {
         self.quests.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Arc<Quest>> {
+        self.quests.iter()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -525,6 +547,7 @@ pub fn import(source: &Path, content_dir: &Path, replace: bool) -> Result<Import
                     .collect(),
                 available_if,
                 enabled_if,
+                joinable: json_field(&json, "Joinable") == Some("true"),
             });
         }
     }
@@ -558,6 +581,20 @@ pub fn import(source: &Path, content_dir: &Path, replace: bool) -> Result<Import
     .map_err(|e| io(&index_path, e))?;
     QuestIndex::load(content_dir).map_err(|e| format!("the imported index does not load: {e}"))?;
     Ok(report)
+}
+
+fn quest_map(bin: &[u8], dat: &[u8], episode: u8) -> Result<RawMap, String> {
+    let script = rappy_protocol::prs::decompress(bin, SCRIPT_MAX)
+        .map_err(|e| format!("script does not decompress: {e:?}"))?;
+    let word = |at: usize| {
+        let b = script.get(at..at + 4)?;
+        Some(u32::from_le_bytes(b.try_into().ok()?) as usize)
+    };
+    let (code, labels) = word(0).zip(word(4)).ok_or("script has no header")?;
+    let code = script
+        .get(code..labels.min(script.len()))
+        .unwrap_or_default();
+    RawMap::from_quest(dat, crate::map::quest_areas(code, episode))
 }
 
 struct Header {

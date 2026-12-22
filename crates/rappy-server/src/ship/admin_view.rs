@@ -32,6 +32,8 @@ pub struct PlayerView {
     pub class: Option<String>,
     pub section_id: Option<String>,
     pub muted: bool,
+    /// Meseta carried, as far as the server can tell (`items`); only in a team.
+    pub meseta: Option<u32>,
     /// Item commands that did not add up this session (`items`).
     pub item_warnings: u32,
 }
@@ -50,6 +52,10 @@ pub struct TeamView {
     pub solo: bool,
     /// Items lying on the floors.
     pub floor_items: usize,
+    /// (defeated, all) enemies of the map; None without imported maps.
+    pub enemies: Option<(usize, usize)>,
+    /// The server rolls the drops here, not the leader's game.
+    pub server_drops: bool,
     /// Guild cards, leader first.
     pub players: Vec<u32>,
     pub quest: Option<QuestView>,
@@ -68,7 +74,12 @@ pub struct QuestView {
 pub struct ItemView {
     pub id: String,
     pub name: String,
+    /// Which picture the console shows (`ItemNames::kind`).
+    pub icon: &'static str,
+    /// Type for people, e.g. "Handgun".
     pub kind: &'static str,
+    /// Grind, attributes, slots or level.
+    pub detail: String,
     /// For a stack of tools.
     pub count: Option<u8>,
     pub hex: String,
@@ -152,6 +163,39 @@ fn event_name(event: u8) -> &'static str {
         .unwrap_or("?")
 }
 
+/// What the item's own bytes add to its name (newserv `ItemData`): a weapon's grind and attributes, armour slots, a
+/// mag's level, a technique disk's level.
+fn item_detail(i: &crate::items::Item) -> String {
+    const ATTRIBUTES: [&str; 5] = ["Native", "A.Beast", "Machine", "Dark", "Hit"];
+    let mut parts = Vec::new();
+    match (i[0], i[1]) {
+        (0, _) => {
+            if i[3] > 0 {
+                parts.push(format!("+{}", i[3]));
+            }
+            if i[4] & 0x80 != 0 {
+                parts.push("untekked".into());
+            }
+            // S-rank weapons keep their name where others have attributes.
+            if !matches!(i[1], 0x70..=0x88 | 0xA5..=0xA9) {
+                for pair in [&i[6..8], &i[8..10], &i[10..12]] {
+                    let name = usize::from(pair[0]).checked_sub(1);
+                    if let Some(name) = name.and_then(|n| ATTRIBUTES.get(n))
+                        && pair[1] != 0
+                    {
+                        parts.push(format!("{name} {}%", pair[1] as i8));
+                    }
+                }
+            }
+        }
+        (1, 1) if i[5] > 0 => parts.push(format!("{} slots", i[5])),
+        (2, _) => parts.push(format!("level {}", i[2])),
+        (3, 2) => parts.push(format!("level {}", u16::from(i[2]) + 1)),
+        _ => {}
+    }
+    parts.join(" · ")
+}
+
 impl Ship {
     pub fn admin_snapshot(&self) -> Snapshot {
         let mut players: Vec<PlayerView> = self
@@ -199,6 +243,14 @@ impl Ship {
                             .to_string()
                     }),
                     muted: self.muted.contains(&gc),
+                    meseta: match room {
+                        Some(Room::Game(id)) => {
+                            let g = &self.games[&id];
+                            let me = g.slots.members().find(|(_, m)| m.guild_card == gc);
+                            me.map(|(cid, _)| g.items.meseta(cid))
+                        }
+                        _ => None,
+                    },
                     item_warnings: o.item_warnings,
                 }
             })
@@ -228,6 +280,8 @@ impl Ship {
                     locked: !g.settings.password.is_empty(),
                     solo: g.solo,
                     floor_items: g.items.floor_items(),
+                    enemies: g.map.as_ref().map(|m| m.progress()),
+                    server_drops: self.makes_drops(g),
                     players: members.into_iter().map(|(_, gc)| gc).collect(),
                     quest: g.quest.quest.as_ref().map(|q| QuestView {
                         number: q.number,
@@ -291,15 +345,16 @@ impl Ship {
             .find(|(_, m)| m.guild_card == guild_card)
             .ok_or("that player is not in a team")?;
         let inv = g.items.inventory(cid).ok_or("no tracked inventory")?;
-        const KINDS: [&str; 5] = ["weapon", "armor", "mag", "tool", "meseta"];
         Ok(inv
             .iter()
             .map(|i| {
-                let kind = KINDS.get(usize::from(i[0])).copied().unwrap_or("?");
+                let (icon, kind) = self.item_names.kind(i);
                 ItemView {
                     id: format!("{:08X}", crate::items::item_id(i)),
                     name: self.item_names.name(i).unwrap_or(kind).to_string(),
+                    icon,
                     kind,
+                    detail: item_detail(i),
                     count: (i[0] == 3 && i[5] > 1).then_some(i[5]),
                     hex: i.iter().map(|b| format!("{b:02X}")).collect(),
                 }
@@ -336,6 +391,23 @@ impl Ship {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_details() {
+        let item = |b: &[u8]| {
+            let mut i = [0u8; 0x14];
+            i[..b.len()].copy_from_slice(b);
+            item_detail(&i)
+        };
+        assert_eq!(
+            item(&[0, 1, 0, 9, 0, 0, 1, 20, 5, 35]),
+            "+9 · Native 20% · Hit 35%"
+        );
+        assert_eq!(item(&[0, 1, 0, 0, 0x80]), "untekked");
+        assert_eq!(item(&[1, 1, 3, 0, 0, 4]), "4 slots");
+        assert_eq!(item(&[3, 2, 14, 0, 0]), "level 15");
+        assert_eq!(item(&[3, 0, 0, 0, 0, 5]), "");
+    }
 
     #[test]
     fn floors_by_episode() {

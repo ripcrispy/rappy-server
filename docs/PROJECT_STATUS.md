@@ -179,8 +179,22 @@ lobby. **No real client (Rappy, Dolphin, console) has connected yet.**
   random 12-digit access key, shown once, stored as Argon2id), in one transaction. 3 accounts per IP a day, banned
   addresses refused, request size and time capped. Tested end to end over TCP; HTTPS is left to a reverse proxy.
 
+- 2026-12-22 Map tracking (TD-35 slice 2, `map.rs`, `map_state.rs`): the server builds each game's enemies and boxes
+  from the imported maps or the quest's own `.dat`, follows what is hit, defeated and opened, and reports drops that
+  no enemy or box can have made. The final bosses' items, which no client asks for, are now requested by the server.
+- 2026-12-22 Meseta: a running estimate per player; more than 999,999 in one drop or trade is refused in enforce mode,
+  handing out more than a full bank could explain is reported only.
+- 2026-12-22 Server-made drops (slice 3, `loot.rs`): `[drops] server`, `drop_rate`, `rare_rate`. Off by default.
+- 2026-12-22 Joining a running quest (slice 4, `ship/join_quest.rs`, `gc_sync.rs`): quests marked `joinable` in the
+  index (`quest import` sets it; an older index needs a re-import).
+- 2026-12-22 Challenge: finished stages with team and time are kept (migration 0010) and ranked on the public site and
+  with the console's `challenge` command.
+- 2026-12-22 Public site: Players (characters, level, time played here), a page per character, Challenge rankings.
+- 2026-12-22 Web console: Accounts tab (search, suspend, ban, mute, role, replace a lost access key); Items tab redone
+  with type icons, item details and a Meseta estimate.
+
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 182/182 (56 protocol, 56 server unit, 70 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 211/211 (60 protocol, 77 server unit, 2 program, 72 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main
@@ -188,14 +202,16 @@ lobby. **No real client (Rappy, Dolphin, console) has connected yet.**
   (the server now pings); no drops from the leader's own kills, because private game commands addressed to the
   sender were not sent back (the leader's game rolls the drop when its own 6x60 returns, as newserv relays it); symbol chat dropped, because its sender id
   is at byte 4, not 2 (newserv `G_SymbolChat_6x07`; 6x7C likewise). Not yet tried live: games, guild cards, info board, quests, two clients.
+- **Not tried live yet:** map checks, server-made drops, the final-boss items, joining a running quest, Challenge times.
+  They follow newserv and pass simulated sessions, but no real game has seen them.
 - **Not run:** Rappy client; Ctrl+C shutdown by a real signal. (The Linux build was run on 2026-12-22, see below.)
 
 ## Known limits (marked `shortcut:` in code)
 - Game commands are checked structurally and for identity; characters are sanitised. Not checked: item contents,
   stats, game-command values (risk R5 remainder). Still not for a public server.
-- Drops are client-side (leader generates); no server item tracking, so traded items and Meseta are not checked. Quests: menu text in one language (scripts
-  per language), no joinable quests (needs server-side map state, as newserv builds for GC joiners). Battle and Challenge run from operator quests
-  (none bundled); the server keeps no challenge records or rankings.
+- Drops are made by the leader's game unless `[drops] server` is on; battle games always use the leader's. Items are not
+  tracked in battle and Challenge quests (they hand out their own equipment). Quests: menu text in one language
+  (scripts per language). Challenge times are what the game reports; the server's own clock is kept next to them.
 - Per-IP limits key on the address seen by the socket (no proxy support); no per-account lockout.
   Only sub_version 0x36 accepted.
 - Main menu: Go to lobby, Information (if configured), Disconnect, Clear license. Information text, quests, the word filter and events reload when the files change. Chat commands for players and moderators (no in-game IP bans or role changes); the word

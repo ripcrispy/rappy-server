@@ -1,7 +1,7 @@
 //! Online quests in a game (newserv `on_A2`, `on_10_quest_menu`, `set_lobby_quest`, `on_13_A7_V3_V4`, `on_AC_V3_BB`,
 //! `on_A9`): category menu → quest menu → every member downloads the files (4 chunks in flight, one more per 0x13
 //! acknowledgement) → each sends 0xAC when ready → the server sends 0xAC to all and the quest starts together.
-//! Nobody may join while the menu is open or a quest is loaded.
+//! Nobody may join while the menu is open or a quest is loaded, except a quest marked joinable (`join_quest`).
 
 use super::{Place, Room, Ship};
 use crate::quest_condition::Env;
@@ -18,6 +18,37 @@ pub(super) struct GameQuest {
     pub quest: Option<Arc<Quest>>,
     /// Members still downloading/parsing the quest (no 0xAC yet).
     pub loading: [bool; gc_game::MAX_GAME_PLAYERS],
+    /// Players entering while the quest runs.
+    pub joining: [Joining; gc_game::MAX_GAME_PLAYERS],
+}
+
+/// How far a player joining a running quest is (`join_quest`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Joining {
+    #[default]
+    No,
+    /// Loading the game itself.
+    Entering,
+    /// Downloading and loading the quest.
+    Files,
+    /// Loaded; gets the game's state when it answers the ping.
+    Ready,
+}
+
+impl GameQuest {
+    pub fn someone_joining(&self) -> bool {
+        self.joining.iter().any(|&j| j != Joining::No)
+    }
+
+    /// No quest is being chosen or started, and one that runs allows joining.
+    pub fn can_join(&self) -> bool {
+        let open = self.quest.as_ref().is_none_or(|q| q.joinable);
+        open && !self.selecting && !self.loading.iter().any(|&l| l)
+    }
+
+    fn receiving_files(&self, id: u8) -> bool {
+        self.loading[usize::from(id)] || self.joining[usize::from(id)] == Joining::Files
+    }
 }
 
 fn lobby_box(text: &[u8]) -> Vec<u8> {
@@ -212,25 +243,10 @@ impl Ship {
         }
         g.quest.selecting = false;
         g.quest.quest = Some(q.clone());
-        let (bin, dat) = (q.bin_name(), q.dat_name());
         for (id, m) in g.slots.members() {
             g.quest.loading[usize::from(id)] = true;
             let language = self.online.get(&m.guild_card).map_or(1, |o| o.language);
-            for (name, data) in [(&bin, q.bin_for(language)), (&dat, &q.dat[..])] {
-                m.out.send(gc_quest::open_file(
-                    q.name.as_bytes(),
-                    name.as_bytes(),
-                    data.len() as u32,
-                ));
-                for (i, chunk) in data
-                    .chunks(gc_quest::CHUNK_LEN)
-                    .take(gc_quest::CHUNKS_IN_FLIGHT)
-                    .enumerate()
-                {
-                    m.out
-                        .send(gc_quest::file_chunk(name.as_bytes(), i as u8, chunk));
-                }
-            }
+            send_files(&q, language, &m.out);
         }
         None
     }
@@ -241,7 +257,7 @@ impl Ship {
         let Some(g) = self.games.get(&gid) else {
             return;
         };
-        let (Some(q), true) = (&g.quest.quest, g.quest.loading[usize::from(me)]) else {
+        let (Some(q), true) = (&g.quest.quest, g.quest.receiving_files(me)) else {
             return;
         };
         let Some(Some(member)) = g.slots.slots.get(usize::from(me)) else {
@@ -271,6 +287,9 @@ impl Ship {
     /// 0xAC from a member: it is ready; when every member is, all get 0xAC and the quest starts.
     pub fn quest_ready(&mut self, (room, me): Place) {
         let Room::Game(gid) = room else { return };
+        if self.joined_quest_loaded(gid, me) {
+            return;
+        }
         if let Some(g) = self.games.get_mut(&gid)
             && g.quest.quest.is_some()
             && g.quest.loading[usize::from(me)]
@@ -292,6 +311,7 @@ impl Ship {
         for (_, m) in g.slots.members() {
             m.out.send(start.clone());
         }
+        self.quest_map_started(gid);
     }
 
     /// A quest is loaded in the player's game.
@@ -365,6 +385,22 @@ impl Ship {
                 .then(|| q.description.clone())?
         };
         Some(gc_quest::download_info(format!("\tE{text}").as_bytes()))
+    }
+}
+
+/// 0x44 and the first chunks of a quest's two files; the rest follow the client's 0x13 (`quest_chunk_ack`).
+pub(super) fn send_files(q: &Quest, language: u8, out: &super::Outbox) {
+    let (bin, dat) = (q.bin_name(), q.dat_name());
+    for (name, data) in [(&bin, q.bin_for(language)), (&dat, &q.dat[..])] {
+        out.send(gc_quest::open_file(
+            q.name.as_bytes(),
+            name.as_bytes(),
+            data.len() as u32,
+        ));
+        let chunks = data.chunks(gc_quest::CHUNK_LEN);
+        for (i, chunk) in chunks.take(gc_quest::CHUNKS_IN_FLIGHT).enumerate() {
+            out.send(gc_quest::file_chunk(name.as_bytes(), i as u8, chunk));
+        }
     }
 }
 

@@ -19,8 +19,10 @@
 - **Online play**: login, lobbies, chat, teams, guild cards, mail, trading and symbol chat
 - **Quests**: online, battle, challenge and download quests, imported from newserv-style folders
 - **Lobby events**: scheduled by date, or forced from the config
-- **Public site**: who's online, how to connect, and self-service registration
-- **Admin console**: live log, commands, player moderation, item tracking and a config editor
+- **Public site**: who's online, player profiles, Challenge rankings, how to connect, and registration
+- **Admin console**: live log, commands, moderation, accounts, item tracking and a config editor
+- **Fair play**: items, Meseta, enemies and boxes are followed to spot cheating
+- **Server drops**: optional, with drop and rare rates you choose
 - **Moderation**: bans, IP bans, mutes, kicks, roles and an audit log
 - **Live reload**: most config and content changes apply without a restart
 - **Runs anywhere**: Windows (with a tray icon) and Linux (systemd service)
@@ -29,10 +31,10 @@
 
 | Client | Status |
 |---|---|
-| GameCube: Ep I & II Plus | ✅ Supported (tested with the US disc in Dolphin) |
-| Rappy (our own client) | 🚧 Planned, in development |
-| Dreamcast | 📋 Planned |
-| Xbox | 📋 Planned |
+| GameCube: Ep I & II Plus | Supported (tested with the US disc in Dolphin) |
+| Rappy (our own client) | Planned, in development |
+| Dreamcast | Planned |
+| Xbox | Planned |
 
 Progress details: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 

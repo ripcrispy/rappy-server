@@ -62,8 +62,24 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("Accounts", "account add <name>", "create an account"),
     (
         "Accounts",
+        "suspend <account>",
+        "stop an account from logging in, until activated",
+    ),
+    ("Accounts", "activate <account>", "lift a suspension"),
+    (
+        "Accounts",
+        "newkey <serial>",
+        "replace a lost access key (the old one stops working)",
+    ),
+    (
+        "Accounts",
         "license add <account> <serial> <access key>",
         "add a GameCube licence",
+    ),
+    (
+        "Server",
+        "challenge",
+        "fastest Challenge runs, with the server's own clock",
     ),
     ("Server", "reload", "re-read the config and quests now"),
     ("Server", "backup", "write a backup (safe while running)"),
@@ -126,7 +142,8 @@ pub async fn run(ctx: &Context, line: &str) -> String {
         }
         "event" => event(ctx, rest),
         "kick" | "mute" | "unmute" | "ban" | "unban" => moderate(ctx, cmd, rest).await,
-        "ipban" | "ipunban" | "ipbans" | "role" | "audit" | "account" | "license" => {
+        "ipban" | "ipunban" | "ipbans" | "role" | "audit" | "account" | "license" | "challenge"
+        | "suspend" | "activate" | "newkey" => {
             let (db, cmd, rest) = (ctx.db.clone(), cmd.to_string(), rest.to_string());
             blocking(move || {
                 database_command(
@@ -414,6 +431,23 @@ fn database_command(conn: &mut Connection, cmd: &str, rest: &str) -> Result<Stri
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
+        ("challenge", []) => {
+            let runs = crate::challenge::rankings(conn, 10).map_err(|e| e.to_string())?;
+            if runs.is_empty() {
+                return Ok("no Challenge stage finished here yet".into());
+            }
+            let line = |r: &crate::challenge::Ranked| {
+                format!(
+                    "{}  {}  (server clock {})  {}  {}",
+                    r.stage,
+                    r.time,
+                    r.server_time,
+                    crate::clock::display(r.at),
+                    r.players.join(", ")
+                )
+            };
+            Ok(runs.iter().map(line).collect::<Vec<_>>().join("\n"))
+        }
         ("account", ["add", name]) => {
             let id = identity::create_account(conn, name).map_err(|e| e.to_string())?;
             Ok(format!("account {name} created (guild card {id})"))
@@ -423,10 +457,28 @@ fn database_command(conn: &mut Connection, cmd: &str, rest: &str) -> Result<Stri
                 .ok_or("the serial is the game's 10 digits (12-3456-7890) or 8 hex digits")?;
             identity::add_gc_license(conn, account, n, key).map_err(|e| e.to_string())?;
             Ok(format!(
-                "licence {:02}-{:04}-{:04} added to {account}",
-                n / 100_000_000,
-                n / 10_000 % 10_000,
-                n % 10_000
+                "licence {} added to {account}",
+                identity::serial_text(n)
+            ))
+        }
+        ("suspend" | "activate", [account]) => {
+            moderation::set_suspended(conn, ACTOR, account, cmd == "suspend").map_err(e)?;
+            Ok(if cmd == "suspend" {
+                format!(
+                    "{account} is suspended; an online player is disconnected within a few seconds"
+                )
+            } else {
+                format!("{account} is active again")
+            })
+        }
+        ("newkey", [serial]) => {
+            let n = identity::parse_serial(serial)
+                .ok_or("the serial is the game's 10 digits (12-3456-7890) or 8 hex digits")?;
+            let (account, key) =
+                moderation::replace_access_key(conn, ACTOR, n).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "new access key for {account}, serial {}: {key} (shown only now)",
+                identity::serial_text(n)
             ))
         }
         _ => Err(format!("usage: see help ({cmd})")),
@@ -474,6 +526,15 @@ mod tests {
         assert!(
             run(&ctx, "unban 1").await.contains("unbanned: bob"),
             "by guild card"
+        );
+        assert!(run(&ctx, "suspend bob").await.contains("bob is suspended"));
+        assert!(run(&ctx, "activate bob").await.contains("active again"));
+        let new = run(&ctx, "newkey 12-3456-7890").await;
+        assert!(new.contains("for bob, serial 12-3456-7890: "), "{new}");
+        let key = new.split(": ").nth(1).unwrap().split(' ').next().unwrap();
+        assert!(
+            !run(&ctx, "audit").await.contains(key),
+            "keys are not audited"
         );
         assert!(run(&ctx, "role bob moderator").await.contains("moderator"));
         let audit = run(&ctx, "audit").await;

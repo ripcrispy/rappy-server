@@ -216,9 +216,18 @@
   drops must come from a real, unused enemy or box; 3. server-side drops (operator-supplied drop tables; then drop and
   rare rates become settings); 4. joining quests in progress (needs 1 and 2 to build the joiner's state, as newserv
   does for non-BB clients).
+- Slices 2 to 4 done the same day. Maps are laid out exactly as the client numbers them (enemy and object IDs must
+  match), including rare enemies from the game's random seed. An impossible drop is a warning, blocked with
+  `[items] enforce`; losing a race (two players asking for one box) is not.
+- Server-made drops are opt-in: they change what players get, and the tables are the operator's. Item IDs for them start
+  at 0xCC000000, clear of the clients' ranges. When a client names the wrong kind of enemy, the map's kind counts.
+- Meseta is an estimate, because GameCube clients do not report bank withdrawals or shop sales. Only the impossible
+  (over 999,999) can be blocked; more than a full bank handed out is a notice.
+- Joining a running quest: only quests marked joinable, since a quest's own script must cope with it. The server sends
+  the items, objects, enemies, flags and players itself; on GameCube no other client does.
 - Slice 1 (`items.rs`, newserv's item handlers): IDs as the client gives them (per-slot counters from
   0x00010000 + id << 21, raised by every client-created ID); 6x25-2B, 59, 5C, 5D, 5E, 5F, 63 applied; trades checked
-  against inventories. Not tracked: Meseta, what using items or feeding mags does to item data, tekker.
+  against inventories. Not tracked: what using items or feeding mags does to item data, tekker.
 - Watch mode by default, `[items] enforce` to drop what does not add up. newserv disconnects at once; a tracking slip
   here would then kick honest players, so it is turned on only after live sessions show no false warnings.
 - Characters still come from the client (0x61): items a modified memory card brings in are not caught; tracking stops

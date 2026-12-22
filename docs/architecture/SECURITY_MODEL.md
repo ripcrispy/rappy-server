@@ -109,9 +109,18 @@
 ## Item tracking (2026-12-22)
 - Each team's floor items and inventories are followed (TD-35). An item command or trade offer that does not add up
   is logged as a warning and counted per player (web console); `[items] enforce` drops the command or cancels the
-  trade. Off by default until checked live. Partly closes R1/R5: item contents and Meseta are not yet checked, and
-  characters loaded from a memory card are taken as they are.
+  trade. Off by default until checked live. With imported maps, drops must also come from a real, unused enemy or box.
+- Meseta is an estimate (withdrawals and shop sales are not reported); only impossible amounts can be blocked.
+- With `[drops] server` clients cannot choose what drops at all: their own drop commands are refused.
+- Partly closes R1/R5: item contents are not checked, and characters loaded from a memory card are taken as they are.
+- Challenge times come from the game and can be forged; compare the server's clock (`challenge` command).
+
+## Accounts and profiles (2026-12-22)
+- The Accounts tab changes accounts through the same audited commands as the command line. A replaced access key is
+  shown once, never logged or audited, and stored only as a hash.
+- Public pages show character names, levels and times, never account names, serials, guild cards or addresses.
+  Suspended and banned accounts are left out.
 
 ## Not yet implemented
-Per-account lockout, word filter, account/licence admin actions in the audit log
-(only moderation actions are audited so far), any remote admin API and its authentication.
+Per-account lockout; creating accounts and licences in the audit log (suspending and replacing keys in the web console
+are audited).

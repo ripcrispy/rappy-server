@@ -90,36 +90,35 @@ pub const SECTION_IDS: [&str; 10] = [
     "Whitill",
 ];
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
+    /// Row id: names a character on the public site without giving away a guild card or serial.
+    pub id: i64,
     pub serial: u32,
     /// Name for display: the `\tE`/`\tJ` language marker removed, other bytes shown lossily.
     pub name: String,
-    pub class: u8,
-    pub section_id: u8,
+    pub class: &'static str,
+    pub section_id: &'static str,
     /// Level as shown in game (stored 0-based).
     pub level: u32,
+    pub first_seen: i64,
     pub updated_at: i64,
+    /// Time online on this server.
+    pub play_seconds: u32,
+    /// Best online Challenge times in the character's own record: (stage as in the quest index, seconds).
+    pub challenge: Vec<(u8, u16)>,
 }
 
 impl std::fmt::Display for Summary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let class = CLASS_NAMES
-            .get(usize::from(self.class))
-            .copied()
-            .unwrap_or("?");
-        let section = SECTION_IDS
-            .get(usize::from(self.section_id))
-            .copied()
-            .unwrap_or("?");
         write!(
             f,
             "{:08X}  {:<12}  Lv{:<3}  {:<9}  {:<10}  updated {}",
             self.serial,
             self.name,
             self.level,
-            class,
-            section,
+            self.class,
+            self.section_id,
             crate::clock::display(self.updated_at)
         )
     }
@@ -127,43 +126,104 @@ impl std::fmt::Display for Summary {
 
 /// Read-only view of an account's characters, newest first.
 pub fn list_for_account(conn: &Connection, username: &str) -> rusqlite::Result<Vec<Summary>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.serial, c.data, c.updated_at FROM gc_characters c
-         JOIN gc_licenses l ON l.serial = c.serial JOIN accounts a ON a.id = l.account_id
-         WHERE a.username = ?1 ORDER BY c.updated_at DESC, c.id DESC",
-    )?;
-    let rows = stmt.query_map(params![username], |r| {
-        let data: Vec<u8> = r.get(1)?;
-        Ok((r.get::<_, u32>(0)?, data, r.get::<_, i64>(2)?))
-    })?;
-    rows.map(|row| {
-        let (serial, data, updated_at) = row?;
-        // Stored rows always have STORED_LEN bytes; guard anyway so a hand-edited database cannot panic the CLI.
-        let get = |at: usize| data.get(at).copied().unwrap_or(0);
-        let mut name = data
-            .get(NAME_AT..NAME_AT + 16)
-            .map(name_bytes_of)
-            .unwrap_or_default();
-        if name.starts_with(b"\t") && name.len() >= 2 {
-            name.drain(..2);
-        }
-        let level0 = data
-            .get(LEVEL_AT..LEVEL_AT + 4)
-            .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")));
-        Ok(Summary {
-            serial,
-            name: String::from_utf8_lossy(&name).into_owned(),
-            class: get(CLASS_AT),
-            section_id: get(SECTION_ID_AT),
-            level: level0.saturating_add(1),
-            updated_at,
-        })
-    })
-    .collect()
+    select(
+        conn,
+        "WHERE a.username = ?1 ORDER BY c.updated_at DESC, c.id DESC",
+        params![username],
+    )
 }
 
-fn name_bytes_of(field: &[u8]) -> Vec<u8> {
-    field[..field.iter().position(|&b| b == 0).unwrap_or(field.len())].to_vec()
+/// Accounts whose characters visitors may see.
+const PUBLIC: &str = "WHERE a.status = 'active' AND coalesce(a.banned_until, 0) <= unixepoch()";
+
+/// The highest-level characters, for the public site.
+///
+/// shortcut: reads every character to sort by level (it is inside the stored data); give it a column when there are
+/// many thousands.
+pub fn top(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<Summary>> {
+    let mut all = select(conn, PUBLIC, [])?;
+    all.sort_by_key(|c| {
+        (
+            std::cmp::Reverse(c.level),
+            std::cmp::Reverse(c.play_seconds),
+        )
+    });
+    all.truncate(limit);
+    Ok(all)
+}
+
+/// One character, for the public site.
+pub fn public(conn: &Connection, id: i64) -> rusqlite::Result<Option<Summary>> {
+    Ok(select(conn, &format!("{PUBLIC} AND c.id = ?1"), [id])?.pop())
+}
+
+/// Count time online for a character (name as sent, see `save_gc_character`).
+pub fn add_play_time(
+    conn: &Connection,
+    serial: u32,
+    name: &[u8],
+    seconds: u64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE gc_characters SET play_seconds = play_seconds + ?3 WHERE serial = ?1 AND name = ?2",
+        params![serial, name, seconds as i64],
+    )?;
+    Ok(())
+}
+
+fn select(
+    conn: &Connection,
+    tail: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Summary>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id, c.serial, c.data, c.first_seen, c.updated_at, c.play_seconds FROM gc_characters c
+         JOIN gc_licenses l ON l.serial = c.serial JOIN accounts a ON a.id = l.account_id {tail}"
+    ))?;
+    let rows = stmt.query_map(params, |r| {
+        // Stored rows always have STORED_LEN bytes; guard anyway so a hand-edited database cannot panic the server.
+        let data: Vec<u8> = r.get(2)?;
+        let named = |names: &[&'static str], at: usize| {
+            let i = data.get(at).copied().map_or(usize::MAX, usize::from);
+            names.get(i).copied().unwrap_or("?")
+        };
+        Ok(Summary {
+            id: r.get(0)?,
+            serial: r.get(1)?,
+            name: display_name(data.get(NAME_AT..NAME_AT + 16).unwrap_or_default()),
+            class: named(&CLASS_NAMES, CLASS_AT),
+            section_id: named(&SECTION_IDS, SECTION_ID_AT),
+            level: level(&data),
+            first_seen: r.get(3)?,
+            updated_at: r.get(4)?,
+            play_seconds: r.get(5)?,
+            challenge: challenge_times(&data),
+        })
+    })?;
+    rows.collect()
+}
+
+/// A name field without its padding and language marker.
+pub fn display_name(field: &[u8]) -> String {
+    let name = &field[..field.iter().position(|&b| b == 0).unwrap_or(field.len())];
+    let name = match name {
+        [b'\t', _, rest @ ..] => rest,
+        n => n,
+    };
+    String::from_utf8_lossy(name).into_owned()
+}
+
+/// Best online times: the records follow the 0x41C display data (client id, then newserv
+/// `PlayerRecordsChallengeV3`: 9 Episode I times at +4, 5 Episode II times at +0x28).
+fn challenge_times(data: &[u8]) -> Vec<(u8, u16)> {
+    let ep1 = (51..=59).zip((0x424..).step_by(4));
+    let ep2 = (61..=65).zip((0x448..).step_by(4));
+    ep1.chain(ep2)
+        .filter_map(|(stage, at)| {
+            let raw = u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?);
+            Some((stage, rappy_protocol::gc_char::challenge_time(raw)?))
+        })
+        .collect()
 }
 
 /// Remember the account's latest character name and auto-reply (None = off) from a 0x61/0x98.
@@ -204,6 +264,7 @@ mod tests {
         p[LEVEL_AT..LEVEL_AT + 4].copy_from_slice(&level0.to_le_bytes());
         p[CLASS_AT] = 8;
         p[SECTION_ID_AT] = 4;
+        p[0x428..0x42C].copy_from_slice(&(0x00FF_00FFu32 ^ 754).to_le_bytes());
         p[0x600] = 0x77; // info board area: must not be stored
         p
     }
@@ -244,7 +305,17 @@ mod tests {
         let list = list_for_account(&conn, "alice").unwrap();
         assert_eq!(list.len(), 2);
         let alice = list.iter().find(|s| s.name == "ALICE").unwrap();
-        assert_eq!((alice.level, alice.class, alice.section_id), (20, 8, 4));
+        assert_eq!(
+            (alice.level, alice.class, alice.section_id),
+            (20, "FOnewearl", "Purplenum")
+        );
+        assert_eq!(alice.challenge, [(52, 754)]);
+        add_play_time(&conn, 0x0A1B_2C3D, b"\tEALICE", 90).unwrap();
+        let top = top(&conn, 1).unwrap();
+        assert_eq!((top[0].name.as_str(), top[0].play_seconds), ("ALICE", 90));
+        assert!(public(&conn, top[0].id).unwrap().is_some());
+        crate::identity::set_account_status(&conn, "alice", "suspended").unwrap();
+        assert!(public(&conn, top[0].id).unwrap().is_none());
         let line = alice.to_string();
         assert!(
             line.starts_with("0A1B2C3D")

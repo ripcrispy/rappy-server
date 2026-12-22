@@ -6,6 +6,8 @@
 mod admin_view;
 pub mod chat_commands;
 mod choice_search;
+mod drops;
+mod join_quest;
 mod quest_play;
 pub use admin_view::{ItemView, LobbyView, PlayerView, QuestView, Snapshot, TeamView, floor_name};
 pub use quest_play::{Download, download_chunk, start_download};
@@ -81,6 +83,12 @@ impl Slots {
         self.slots.iter().flatten().count()
     }
 
+    /// 0 for an empty slot.
+    fn guild_card(&self, id: u8) -> u32 {
+        let slot = self.slots.get(usize::from(id)).and_then(Option::as_ref);
+        slot.map_or(0, |m| m.guild_card)
+    }
+
     fn is_full(&self) -> bool {
         self.count() == self.slots.len()
     }
@@ -142,9 +150,29 @@ struct Game {
     event: u8,
     /// Floor items and inventories (`items`).
     items: crate::items::Tracker,
+    /// Enemies and boxes of the running map (`map_state`); None without imported maps.
+    map: Option<crate::map_state::MapState>,
+    /// When the running Challenge stage began, until its time is reported.
+    stage_started: Option<std::time::Instant>,
+    /// Quest flags (difficulty, flag) changed in this game, for players joining a running quest.
+    quest_flags: BTreeMap<(u8, u16), bool>,
+    /// Each member's latest 6x70, for the same.
+    player_syncs: [Option<Vec<u8>>; MAX_GAME_PLAYERS],
     /// One-person game (`$solo`): nobody else may join. The GC client has no such play mode (Blue Burst's "One
     /// Person" mode is a client option), so the server keeps it.
     solo: bool,
+}
+
+impl Game {
+    /// Put a member in a slot with its inventory and Meseta.
+    fn enter(&mut self, m: Member, creator: bool) -> u8 {
+        let inventory = gc_char::inventory_items(&m.char_data);
+        let meseta = gc_char::meseta(&m.char_data);
+        let id = self.slots.insert(m);
+        self.items.join(id, inventory, creator);
+        self.items.set_meseta(id, meseta);
+        id
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +307,14 @@ pub struct Ship {
     pub item_names: Arc<crate::game_data::ItemNames>,
     /// `[items] enforce`: drop item commands that do not add up instead of only logging them.
     pub item_enforce: bool,
+    /// Imported map files and drop tables (`map`, `loot`).
+    pub maps: Option<crate::map::MapFiles>,
+    pub drop_tables: Option<crate::loot::DropTables>,
+    /// `[drops]`.
+    pub drops: crate::config::DropsConfig,
+    dice: crate::loot::Dice,
+    /// Challenge stages finished since the connection task last saved them (`take_finished_stages`).
+    finished_stages: Vec<crate::challenge::Run>,
     /// The last item checks that failed (newest last), for the admin console.
     item_log: std::collections::VecDeque<ItemWarning>,
     /// Holiday event of each lobby (newserv `Lobby::event`; names in `gc_lobby::EVENT_NAMES`).
@@ -313,6 +349,12 @@ impl Ship {
             lobby_events: [0; LOBBY_COUNT],
             event_schedule: None,
             item_enforce: false,
+            finished_stages: Vec::new(),
+            maps: None,
+            drop_tables: None,
+            drops: Default::default(),
+            // Without OS randomness the drops are predictable, but the game goes on.
+            dice: crate::loot::Dice::new(getrandom::u64().unwrap_or_default()),
             item_names: Arc::default(),
             item_log: std::collections::VecDeque::new(),
         }
@@ -342,33 +384,6 @@ impl Ship {
         if let Some(o) = self.online.get_mut(&guild_card) {
             o.floor = floor;
         }
-    }
-
-    /// Follow a relayed game command's item changes. Returns whether to relay it: a command that does not add up is
-    /// logged (suspicious ones as warnings, counted for the console) and, with `[items] enforce`, dropped.
-    pub fn observe_items(&mut self, (room, id): Place, guild_card: u32, payload: &[u8]) -> bool {
-        let Room::Game(gid) = room else { return true };
-        let Some(g) = self.games.get_mut(&gid) else {
-            return true;
-        };
-        let leader = g.slots.leader == id;
-        let Err(problem) = g.items.apply(id, leader, payload) else {
-            return true;
-        };
-        if problem.race {
-            tracing::debug!(guild_card, reason = %problem.reason, "item command did not apply");
-        } else {
-            tracing::warn!(guild_card, reason = %problem.reason, enforced = self.item_enforce, "item check failed");
-            record_item_warning(
-                &mut self.online,
-                &mut self.item_log,
-                guild_card,
-                &g.settings.name,
-                problem.reason,
-                self.item_enforce,
-            );
-        }
-        !self.item_enforce
     }
 
     /// A floor a player reported (6x1F/6x21), for the admin console.
@@ -784,6 +799,8 @@ impl Ship {
             // A partner still waiting gets its cancel when it next sends 0xD2 or 0xD4.
             g.trades[id as usize] = None;
             g.items.leave(id);
+            g.player_syncs[id as usize] = None;
+            g.quest.joining[id as usize] = quest_play::Joining::No;
             let was_loading_quest = std::mem::take(&mut g.quest.loading[id as usize]);
             if g.slots.count() == 0 {
                 self.games.remove(&gid);
@@ -984,10 +1001,13 @@ impl Ship {
             event,
             solo: false,
             items: Default::default(),
+            map: None,
+            stage_started: None,
+            quest_flags: BTreeMap::new(),
+            player_syncs: Default::default(),
         };
-        let inventory = gc_char::inventory_items(&m.char_data);
-        let id = game.slots.insert(m);
-        game.items.join(id, inventory, true);
+        game.map = self.free_play_map(&game);
+        let id = game.enter(m, true);
         game.loading[id as usize] = true;
         self.games.insert(gid, game);
         self.send_join_game(gid, id);
@@ -1034,13 +1054,13 @@ impl Ship {
         if g.slots.is_full() {
             return Err(JoinGameError::Full);
         }
-        if g.loading.iter().any(|&l| l) {
+        if g.loading.iter().any(|&l| l) || g.quest.someone_joining() {
             return Err(JoinGameError::Loading);
         }
         if g.solo {
             return Err(JoinGameError::Solo);
         }
-        if g.quest.selecting || g.quest.quest.is_some() {
+        if !g.quest.can_join() {
             return Err(JoinGameError::Quest);
         }
         if g.settings.password != password {
@@ -1056,10 +1076,11 @@ impl Ship {
             .games
             .get_mut(&gid)
             .expect("checked above; leaving a lobby cannot remove a game");
-        let inventory = gc_char::inventory_items(&m.char_data);
-        let id = g.slots.insert(m);
-        g.items.join(id, inventory, false);
+        let id = g.enter(m, false);
         g.loading[id as usize] = true;
+        if g.quest.quest.is_some() {
+            g.quest.joining[id as usize] = quest_play::Joining::Entering;
+        }
         self.send_join_game(gid, id);
 
         let g = &self.games[&gid];
@@ -1113,13 +1134,17 @@ impl Ship {
         }
     }
 
-    /// 0x6F: the client finished loading; others may join once nobody is loading.
-    pub fn done_loading(&mut self, (room, id): Place) {
-        if let Room::Game(gid) = room
-            && let Some(g) = self.games.get_mut(&gid)
-        {
-            g.loading[id as usize] = false;
+    /// 0x6F: the client finished loading; others may join once nobody is loading. True if it now has to load the
+    /// quest its team is playing (`join_quest`): it needs a 0xB1 first.
+    pub fn done_loading(&mut self, (room, id): Place) -> bool {
+        let Room::Game(gid) = room else { return false };
+        let Some(g) = self.games.get_mut(&gid) else {
+            return false;
+        };
+        if std::mem::take(&mut g.loading[id as usize]) {
+            g.items.loaded(id);
         }
+        g.quest.joining[id as usize] == quest_play::Joining::Entering
     }
 }
 

@@ -86,10 +86,7 @@ pub fn add_gc_license(
         )
         .optional()?
         .ok_or_else(|| IdentityError::Invalid(format!("no account named {username:?}")))?;
-    let hash = Argon2::default()
-        .hash_password(access_key.as_bytes())
-        .map_err(|e| IdentityError::Invalid(format!("hashing failed: {e}")))?
-        .to_string();
+    let hash = hash_access_key(access_key)?;
     conn.execute(
         "INSERT INTO gc_licenses (serial, account_id, access_key_hash) VALUES (?1, ?2, ?3)",
         params![serial, account_id, hash],
@@ -128,10 +125,26 @@ pub fn register_with_gc_license(
         }
     }
     let serial = serial.ok_or_else(|| IdentityError::Invalid("no free serial found".into()))?;
+    let key = random_access_key()?;
+    add_gc_license(&tx, username, serial, &key)?;
+    tx.commit()?;
+    Ok((serial, key))
+}
+
+fn hash_access_key(access_key: &str) -> Result<String, IdentityError> {
+    Ok(Argon2::default()
+        .hash_password(access_key.as_bytes())
+        .map_err(|e| IdentityError::Invalid(format!("hashing failed: {e}")))?
+        .to_string())
+}
+
+/// 12 random digits.
+fn random_access_key() -> Result<String, IdentityError> {
     let mut key = String::with_capacity(12);
     while key.len() < 12 {
         let mut b = [0u8; 16];
-        random(&mut b)?;
+        getrandom::fill(&mut b)
+            .map_err(|e| IdentityError::Invalid(format!("no randomness: {e}")))?;
         // Below 250 keeps the digits uniform.
         key.extend(
             b.iter()
@@ -140,9 +153,104 @@ pub fn register_with_gc_license(
                 .take(12 - key.len()),
         );
     }
-    add_gc_license(&tx, username, serial, &key)?;
-    tx.commit()?;
-    Ok((serial, key))
+    Ok(key)
+}
+
+/// Give a licence a new random access key, for a player who lost theirs; the old one stops working. Returns the
+/// key, which is not stored. Callers audit it (never with the key).
+pub fn replace_access_key(conn: &Connection, serial: u32) -> Result<String, IdentityError> {
+    let key = random_access_key()?;
+    let hash = hash_access_key(&key)?;
+    match conn.execute(
+        "UPDATE gc_licenses SET access_key_hash = ?2 WHERE serial = ?1",
+        params![serial, hash],
+    )? {
+        0 => Err(IdentityError::Invalid("no licence with that serial".into())),
+        _ => Ok(key),
+    }
+}
+
+/// A serial as the game shows it: `12-3456-7890`.
+pub fn serial_text(serial: u32) -> String {
+    format!(
+        "{:02}-{:04}-{:04}",
+        serial / 100_000_000,
+        serial / 10_000 % 10_000,
+        serial % 10_000
+    )
+}
+
+/// An account as the web console lists it.
+#[derive(Debug, serde::Serialize)]
+pub struct AccountView {
+    /// Also the guild card number.
+    pub id: u32,
+    pub username: String,
+    pub status: String,
+    pub role: String,
+    pub created_at: i64,
+    /// None unless a ban or mute is in force.
+    pub banned_until: Option<i64>,
+    pub ban_reason: Option<String>,
+    pub muted_until: Option<i64>,
+    pub serials: Vec<String>,
+    pub characters: Vec<crate::characters::Summary>,
+}
+
+/// Most accounts one search returns.
+pub const SEARCH_MAX: u32 = 50;
+
+/// Accounts whose name or a character's name contains `query`, or whose guild card or serial it is; newest first.
+/// An empty query lists the newest accounts.
+pub fn search_accounts(conn: &Connection, query: &str) -> rusqlite::Result<Vec<AccountView>> {
+    let query = query.trim();
+    let like = format!(
+        "%{}%",
+        query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let mut serials =
+        conn.prepare("SELECT serial FROM gc_licenses WHERE account_id = ?1 ORDER BY created_at")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, username, status, role, created_at,
+                CASE WHEN banned_until > unixepoch() THEN banned_until END, ban_reason,
+                CASE WHEN muted_until > unixepoch() THEN muted_until END
+         FROM accounts a
+         WHERE username LIKE ?1 ESCAPE '\\' OR id = ?2
+            OR EXISTS (SELECT 1 FROM gc_licenses l WHERE l.account_id = a.id AND l.serial = ?3)
+            OR EXISTS (SELECT 1 FROM gc_licenses l JOIN gc_characters c ON c.serial = l.serial
+                       WHERE l.account_id = a.id AND CAST(c.name AS TEXT) LIKE ?1 ESCAPE '\\')
+         ORDER BY id DESC LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            like,
+            query.parse::<u32>().ok(),
+            parse_serial(query),
+            SEARCH_MAX
+        ],
+        |r| {
+            let (id, username): (u32, String) = (r.get(0)?, r.get(1)?);
+            let banned_until: Option<i64> = r.get(5)?;
+            Ok(AccountView {
+                id,
+                status: r.get(2)?,
+                role: r.get(3)?,
+                created_at: r.get(4)?,
+                banned_until,
+                ban_reason: banned_until.and(r.get(6)?),
+                muted_until: r.get(7)?,
+                serials: serials
+                    .query_map([id], |s| s.get(0).map(serial_text))?
+                    .collect::<Result<_, _>>()?,
+                characters: crate::characters::list_for_account(conn, &username)?,
+                username,
+            })
+        },
+    )?;
+    rows.collect()
 }
 
 /// Blocking: call from `spawn_blocking`. The DB lock is held only for the lookup,
@@ -235,6 +343,24 @@ mod tests {
             register_with_gc_license(&mut db.lock().unwrap(), "Carol").is_err(),
             "name taken"
         );
+        {
+            let conn = db.lock().unwrap();
+            let new = replace_access_key(&conn, serial).unwrap();
+            assert!(replace_access_key(&conn, 7).is_err(), "unknown serial");
+            drop(conn);
+            let check = |k: &str| verify_gc_license(&db, serial, k).unwrap();
+            assert_eq!(check(&key), GcCheck::BadAccessKey, "the old key is dead");
+            assert!(matches!(check(&new), GcCheck::Ok { .. }));
+        }
+        let found = |q: &str| -> Vec<String> {
+            let list = search_accounts(&db.lock().unwrap(), q).unwrap();
+            list.into_iter().map(|a| a.username).collect()
+        };
+        assert_eq!(found(""), ["carol", "alice"]);
+        assert_eq!(found("LIC"), ["alice"]);
+        assert_eq!(found(&serial_text(serial)), ["carol"]);
+        assert_eq!(found(&id.to_string()), ["alice"]);
+        assert!(found("%").is_empty(), "no wildcards");
         set_account_status(&db.lock().unwrap(), "alice", "suspended").unwrap();
         assert_eq!(
             verify_gc_license(&db, 0x0A1B_2C3D, "123456789012").unwrap(),

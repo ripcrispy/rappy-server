@@ -93,6 +93,13 @@ filter = "info"
 # [items]
 # enforce = false
 
+# Drops: normally the team leader's game rolls what enemies and boxes drop. With server = true the server does, from
+# the imported data (`rappy-server data import`), and the two rates apply. Battle games keep their own drops.
+# [drops]
+# server = true
+# drop_rate = 1.0   # times the usual chance that something drops
+# rare_rate = 1.0   # times the usual chance of each rare
+
 # Web admin console: live log, commands, players and teams (map, quest), kick/ban/mute/unstick, config editor. Set
 # its password first: `rappy-server admin set-password` (reads it from stdin). Plain HTTP, so it may only listen on
 # this machine unless allow_remote = true (then only behind HTTPS or on a trusted network).

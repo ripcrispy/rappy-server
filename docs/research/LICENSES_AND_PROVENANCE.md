@@ -26,6 +26,9 @@ Every port must add a row: origin repo, commit, file/function, licence, notice l
 | `crates/rappy-protocol/src/gc_game.rs` (`VARIATION_COUNTS`) | newserv `src/Map.cc` `counts_on` @ `e37f12ab` (numbers; Sylverant's AGPL copy not used as source) | MIT | `LICENSES/newserv-MIT.txt`, doc comment |
 | `crates/rappy-protocol/src/gc_char.rs` (appearance limits, class flags) | newserv `src/PlayerSubordinates.hh` `enforce_lobby_join_limits_for_version` (V3 table) and `src/StaticGameData.cc` `class_flags_for_class` @ `e37f12ab` | MIT | `LICENSES/newserv-MIT.txt`, module doc |
 | `crates/rappy-protocol/src/gc_subcmd.rs` (framing + rule table) | newserv `src/ReceiveSubcommands.cc` `on_subcommand_multi` and `subcommand_definitions` @ `e37f12ab`, classified by hand from each handler's checks | MIT | `LICENSES/newserv-MIT.txt`, module doc |
+| `crates/rappy-server/src/map.rs`, `map_state.rs` (enemy and object layout, rare rolls, map state) | newserv `src/Map.cc`, `src/ReceiveSubcommands.cc` @ `e37f12ab`, rewritten in Rust | MIT | `LICENSES/newserv-MIT.txt`, module doc |
+| `crates/rappy-server/src/loot.rs` (how drops are rolled; the tables are operator-supplied) | newserv `src/ItemCreator.cc` @ `e37f12ab`, rewritten in Rust | MIT | `LICENSES/newserv-MIT.txt`, module doc |
+| `crates/rappy-protocol/src/gc_sync.rs` (state for players joining a quest) | newserv `src/SendCommands.cc` @ `e37f12ab`, rewritten in Rust | MIT | `LICENSES/newserv-MIT.txt`, module doc |
 
 | `crates/rappy-protocol/src/gc_char.rs` (`TECH_CAPS`, technique-level split) | pso-decomp `src/pso/player/PlayerClassParams.cpp` `class_technique_cap_table`, `PlayerTechniqueStateLevels.cpp` `split_capped_value` @ `5a79d15c` (numbers; the owner approved this game-derived table on 2026-12-21) | MIT | `LICENSES/pso-decomp-MIT.txt`, doc comment |
 
