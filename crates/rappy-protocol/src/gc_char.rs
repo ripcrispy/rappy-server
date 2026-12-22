@@ -26,7 +26,7 @@ const NAME_AT: usize = 0x370;
 /// newserv clears name bytes after 0x0C (`name.clear_after_bytes(0x0C)`).
 const NAME_KEEP: usize = 0x0C;
 const VIS: usize = 0x380;
-const NAME_COLOR: usize = VIS + 0x08;
+pub(crate) const NAME_COLOR: usize = VIS + 0x08;
 const NAME_COLOR_CHECKSUM: usize = VIS + 0x1C;
 const SECTION_ID: usize = VIS + 0x20;
 const CHAR_CLASS: usize = VIS + 0x21;
@@ -130,6 +130,27 @@ pub fn equipped(c: &CharData) -> Vec<usize> {
         .collect()
 }
 
+/// Name colour (ARGB) of a moderator, near the orange of lobby arrow 7.
+pub const MODERATOR_NAME_COLOR: u32 = 0xFFFF_8000;
+
+/// The name colour other players see: orange for a moderator, and nothing like it for anyone else.
+pub fn shown_name_color(c: &CharData, moderator: bool) -> u32 {
+    let own = u32::from_le_bytes(c[NAME_COLOR..NAME_COLOR + 4].try_into().expect("4 bytes"));
+    allowed_name_color(own, moderator)
+}
+
+/// `shown_name_color` for a colour that is not in character data (6x70).
+pub fn allowed_name_color(own: u32, moderator: bool) -> u32 {
+    let [b, g, r, _] = own.to_le_bytes();
+    if moderator {
+        MODERATOR_NAME_COLOR
+    } else if r >= 0xC0 && (0x40..=0xC0).contains(&g) && b < 0x60 {
+        0xFFFF_FFFF
+    } else {
+        own
+    }
+}
+
 /// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
 pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     let n = c[0];
@@ -190,6 +211,19 @@ pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orange_names_are_for_moderators() {
+        for own in [0xFFFF_FFFF, 0xFF80_C0FF, 0xFFFF_0000, 0xFFFF_8000] {
+            assert_eq!(allowed_name_color(own, true), MODERATOR_NAME_COLOR);
+        }
+        for orange in [0xFFFF_8000, 0xFFFF_A500, 0x00F0_7010, 0xFFFF_AE35] {
+            assert_eq!(allowed_name_color(orange, false), 0xFFFF_FFFF, "{orange:X}");
+        }
+        for other in [0xFFFF_FFFF, 0xFF80_C0FF, 0xFFFF_0000, 0xFFFF_FF00] {
+            assert_eq!(allowed_name_color(other, false), other);
+        }
+    }
 
     fn u16_at(c: &CharData, at: usize) -> u16 {
         u16::from_le_bytes([c[at], c[at + 1]])

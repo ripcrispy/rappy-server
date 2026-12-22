@@ -426,6 +426,7 @@ pub fn audit_log(conn: &Connection, limit: u32) -> rusqlite::Result<Vec<AuditEve
 pub struct LiveState {
     pub banned: bool,
     pub muted: bool,
+    pub moderator: bool,
     /// A pending kick (cleared by this read, so it fires once).
     pub kick: bool,
 }
@@ -439,14 +440,17 @@ pub fn live_state(
     let mut out = Vec::with_capacity(account_ids.len());
     {
         let mut get = tx.prepare(
-            "SELECT banned_until > unixepoch() OR status != 'active', muted_until > unixepoch(), kick_requested
+            "SELECT banned_until > unixepoch() OR status != 'active', muted_until > unixepoch(), kick_requested,
+                    role = 'moderator'
              FROM accounts WHERE id = ?1",
         )?;
         for &id in account_ids {
-            let row: Option<(Option<bool>, Option<bool>, bool)> = get
-                .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            let row: Option<(Option<bool>, Option<bool>, bool, bool)> = get
+                .query_row(params![id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
                 .optional()?;
-            let Some((banned, muted, kick)) = row else {
+            let Some((banned, muted, kick, moderator)) = row else {
                 continue;
             };
             out.push((
@@ -454,6 +458,7 @@ pub fn live_state(
                 LiveState {
                     banned: banned.unwrap_or(false),
                     muted: muted.unwrap_or(false),
+                    moderator,
                     kick,
                 },
             ));
@@ -511,6 +516,7 @@ pub async fn enforce(db: Db, ship: ShipHandle, period: Duration) {
         let mut ship = ship.lock().unwrap_or_else(|e| e.into_inner());
         for (id, st) in states {
             ship.set_muted(id, st.muted);
+            ship.set_moderator(id, st.moderator);
             let message: Option<&[u8]> = if st.banned {
                 Some(b"\tEYou have been banned.")
             } else if st.kick {
@@ -584,6 +590,7 @@ mod tests {
             LiveState {
                 banned: true,
                 muted: true,
+                moderator: false,
                 kick: true
             }
         );

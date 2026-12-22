@@ -363,6 +363,11 @@ dialog p { margin: 0; }
 dialog pre.code { font-size: 1.5rem; margin: 1rem 0; }
 dialog .actions { justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
 
+/* The two command tables of the Help page line up. */
+.commands { table-layout: fixed; }
+.commands th:nth-child(1) { width: 18rem; }
+.commands th:nth-child(3) { width: 15rem; }
+
 /* --- smaller screens --- */
 @media (min-width: 48.01rem) {
   .stack td:nth-child(1), .stack td:nth-child(4) { white-space: nowrap; }
@@ -377,6 +382,7 @@ dialog .actions { justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
   .links { order: 1; flex-basis: calc(100% + 1.5rem); }
   /* One block for each player, so the buttons stay on screen. */
   .stack thead { display: none; }
+  .commands td:nth-child(3):not(:empty)::before { content: "Example: "; color: var(--muted); }
   .stack tr { display: block; padding: .75rem 0; border-bottom: 1px solid var(--line); }
   .stack tr:first-child { padding-top: 0; }
   .stack tr:last-child { padding-bottom: 0; border: 0; }

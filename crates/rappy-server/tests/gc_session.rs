@@ -2810,6 +2810,75 @@ async fn lobby_arrows_are_set_shared_and_resent_to_joiners() {
     b.expect_silence().await;
 }
 
+/// Orange arrow and name for moderators, for nobody else, and `$gm` (newserv and the client know no GM marker; the
+/// colours follow Schtserv's published rules).
+#[tokio::test]
+async fn moderators_are_marked_and_nobody_can_pose_as_one() {
+    const WHITE: u32 = 0xFFFF_FFFF;
+    const ORANGE: u32 = 0xFFFF_8000;
+    let color = |body: &[u8], entry: usize| {
+        let at = 0x0C + entry * 0x43C + 32 + 0x388;
+        u32::from_le_bytes(body[at..at + 4].try_into().unwrap())
+    };
+    let s = start().await;
+    set_role(&s, "alice", "moderator");
+    let mut a = connect(s.addr).await;
+    a.log_in(ALICE).await;
+    a.enter_lobby("ALICE").await;
+
+    // Bob's character has an orange name; the lobby sees it white, and Alice's orange.
+    let mut b = connect(s.addr).await;
+    b.log_in(BOB).await;
+    let mut data = player_data("BOB");
+    data[4 + 0x388..4 + 0x38C].copy_from_slice(&ORANGE.to_le_bytes());
+    b.send(&data).await;
+    b.expect_main_menu().await;
+    b.send(&menu_select(
+        gc_game::MAIN_MENU_ID,
+        gc_game::MAIN_GO_TO_LOBBY,
+    ))
+    .await;
+    assert_eq!(b.recv().await.0.command, 0x83);
+    let (h, body) = b.recv().await;
+    assert_eq!((h.command, h.flags), (0x67, 2));
+    assert_eq!((color(&body, 0), color(&body, 1)), (ORANGE, WHITE));
+    let (h, body) = a.recv().await;
+    assert_eq!((h.command, color(&body, 0)), (0x68, WHITE));
+
+    // The orange arrow: Alice's without asking, not Bob's by packet or by command.
+    b.send(&gc::header_only(0x89, 7)).await;
+    for c in [&mut a, &mut b] {
+        assert_eq!(expect_arrows(c).await, [(GC_ALICE, 7), (GC_BOB, 0)]);
+    }
+    b.send(&chat_packet(b"\tE$arrow orange")).await;
+    assert!(expect_text(&mut b).await.contains("moderators"));
+    b.send(&chat_packet(b"\tE$gm")).await;
+    assert!(expect_text(&mut b).await.contains("Only moderators"));
+
+    a.send(&chat_packet(b"\tE$gm")).await;
+    assert_eq!(expect_text(&mut b).await, "\tEALICE is a GM");
+    assert_eq!(expect_text(&mut a).await, "\tEALICE is a GM");
+    assert!(expect_text(&mut a).await.contains("told"));
+
+    a.send(&chat_packet(b"\tE$gm hide")).await;
+    for c in [&mut a, &mut b] {
+        assert_eq!(expect_arrows(c).await, [(GC_ALICE, 0), (GC_BOB, 0)]);
+    }
+    assert!(expect_text(&mut a).await.contains("off"));
+    tokio::time::sleep(Duration::from_millis(1100)).await; // chat rate limit
+    a.send(&chat_packet(b"\tE$gm show")).await;
+    for c in [&mut a, &mut b] {
+        assert_eq!(expect_arrows(c).await, [(GC_ALICE, 7), (GC_BOB, 0)]);
+    }
+    assert!(expect_text(&mut a).await.contains("on"));
+
+    // A role taken away takes the arrow with it.
+    set_role(&s, "alice", "player");
+    for c in [&mut a, &mut b] {
+        assert_eq!(expect_arrows(c).await, [(GC_ALICE, 0), (GC_BOB, 0)]);
+    }
+}
+
 /// 0xD0 to `target` giving `items` (each filled with its number), with uninitialised memory in the unused entries.
 fn trade_offer(target: u16, items: u8) -> Vec<u8> {
     let mut p = vec![0xAAu8; 4 + 0x20 * 0x14];

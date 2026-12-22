@@ -18,6 +18,7 @@ use rappy_protocol::gc_game;
 use rappy_protocol::gc_lobby::{self, LOBBY_COUNT, LOBBY_MENU_ID};
 use rappy_protocol::gc_quest;
 use rappy_protocol::gc_subcmd;
+use rappy_protocol::gc_sync;
 use rappy_protocol::gc_trade;
 use rappy_protocol::header::{HEADER_LEN, Header, HeaderError};
 use rusqlite::Connection;
@@ -396,6 +397,7 @@ async fn handle(
         && let Some((_, st)) = states.first()
     {
         s.lock().set_muted(guild_card, st.muted);
+        s.lock().set_moderator(guild_card, st.moderator);
     }
     let mut told_muted = false;
     // Which pre-lobby menu a closed message box (0xD6) returns to.
@@ -408,7 +410,7 @@ async fn handle(
     out.send(gc::header_only(gc::CMD_REQUEST_PLAYER_DATA, 0).to_vec());
 
     loop {
-        let (h, payload) = tokio::select! {
+        let (h, mut payload) = tokio::select! {
             r = read_packet(&mut rd, &mut recv, &[], IDLE_TIMEOUT) => r?,
             () = out.kill.notified() => return Err(ConnError::Disconnected),
         };
@@ -863,9 +865,10 @@ async fn handle(
                     };
                     match gc_subcmd::check(&payload, sender) {
                         Ok(()) => {
+                            let mut ship = s.lock();
+                            gc_sync::set_name_color(&mut payload, ship.is_marked(guild_card));
                             let mut packet = h.encode().to_vec();
                             packet.extend_from_slice(&payload);
-                            let mut ship = s.lock();
                             let relay = ship.observe(place, guild_card, &payload, private);
                             for run in ship.take_finished_stages() {
                                 save_stage(db, run);

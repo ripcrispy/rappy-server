@@ -38,6 +38,7 @@
       <button role="tab" id="open-motd" data-tab="motd" aria-controls="tab-motd">MOTD</button>
       <button role="tab" id="open-console" data-tab="console" aria-controls="tab-console">Console</button>
       <button role="tab" id="open-config" data-tab="config" aria-controls="tab-config">Config</button>
+      <button role="tab" id="open-help" data-tab="help" aria-controls="tab-help">Help</button>
     </div>
 
     <section id="tab-dashboard" role="tabpanel" aria-labelledby="open-dashboard">
@@ -326,6 +327,54 @@
         <button id="revert" type="button" class="ghost">Reload from disk</button>
         <span id="config-status" role="status"></span>
       </div>
+    </section>
+
+    <section id="tab-help" role="tabpanel" aria-labelledby="open-help" hidden>
+      <h1>Help</h1>
+      <p class="muted">Type these in the game's chat. Only you see the answer.</p>
+      <section class="panel">
+        <h2>Everyone</h2>
+        <table class="stack commands">
+          <thead><tr><th>Command</th><th>What it does</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td><code>$help</code></td><td>Lists the commands in the game</td><td></td></tr>
+            <tr><td><code>$li</code></td><td>Shows the lobby or team you are in, and who is there</td><td></td></tr>
+            <tr><td><code>$si</code></td><td>Shows uptime, players online and teams</td><td></td></tr>
+            <tr><td><code>$password [text]</code></td><td>Locks your team; without a text, unlocks it (leader)</td><td><code>$password rappy</code></td></tr>
+            <tr><td><code>$solo</code></td><td>Closes or opens your team, while alone in it (leader)</td><td></td></tr>
+            <tr><td><code>$arrow &lt;colour&gt;</code></td><td>Sets the arrow above your head, in lobbies</td><td><code>$arrow pink</code></td></tr>
+            <tr><td><code>$$</code></td><td>Starts a normal chat message with a $</td><td><code>$$5 for a Saber</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+      <section class="panel">
+        <h2>Moderators</h2>
+        <table class="stack commands">
+          <thead><tr><th>Command</th><th>What it does</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td><code>$gm</code></td><td>Tells everyone online that you are a GM</td><td></td></tr>
+            <tr><td><code>$gm hide, $gm show</code></td><td>Hides or shows your orange arrow and name</td><td><code>$gm hide</code></td></tr>
+            <tr><td><code>$kick &lt;who&gt; [reason]</code></td><td>Disconnects a player, who can log in again</td><td><code>$kick Bob</code></td></tr>
+            <tr><td><code>$mute &lt;who&gt; [hours] [reason]</code></td><td>Stops a player&#x27;s chat</td><td><code>$mute Bob 2 spam</code></td></tr>
+            <tr><td><code>$unmute &lt;who&gt;</code></td><td>Lets a player chat again</td><td><code>$unmute Bob</code></td></tr>
+            <tr><td><code>$ban &lt;who&gt; [hours] [reason]</code></td><td>Disconnects a player and blocks the account</td><td><code>$ban Bob 24 item duping</code></td></tr>
+            <tr><td><code>$unban &lt;who&gt;</code></td><td>Lifts a ban</td><td><code>$unban 42</code></td></tr>
+            <tr><td><code>$ann &lt;text&gt;</code></td><td>Sends a message to everyone online</td><td><code>$ann Restart at 9</code></td></tr>
+            <tr><td><code>$event &lt;event&gt;</code></td><td>Changes the decorations of the lobby you are in</td><td><code>$event xmas</code></td></tr>
+            <tr><td><code>$allevent &lt;event&gt;</code></td><td>Changes the decorations of every lobby</td><td><code>$allevent none</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+      <section class="panel">
+        <h2>What to fill in</h2>
+        <dl class="facts stacked">
+          <div><dt>&lt;who&gt;</dt><dd>The name of a player who is online, or a guild card number. Offline players, and names with spaces, need the number.</dd></div>
+          <div><dt>[hours]</dt><dd>How long it lasts. Without it, a mute or ban stays until someone lifts it.</dd></div>
+          <div><dt>&lt;colour&gt;</dt><dd>none, red, blue, green, yellow, purple, cyan, pink, white or black. Orange is for moderators.</dd></div>
+          <div><dt>&lt;event&gt;</dt><dd>none, xmas, newyear, val, white, easter, spring, s-spring, summer, s-summer, fall, hallo, sonic or wedding</dd></div>
+        </dl>
+        <p class="gc">Parts in [brackets] can be left out. Make someone a moderator on the Accounts page.</p>
+      </section>
     </section>
   </main>
 

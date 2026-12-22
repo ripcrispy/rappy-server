@@ -116,12 +116,16 @@ impl Slots {
             .filter_map(|(i, s)| s.as_ref().map(|m| (i as u8, m)))
     }
 
-    fn lobby_players(&self) -> Vec<LobbyPlayer<'_>> {
+    fn lobby_players(&self, online: &HashMap<u32, Online>) -> Vec<LobbyPlayer<'_>> {
         self.members()
             .map(|(id, m)| LobbyPlayer {
                 client_id: id,
                 guild_card: m.guild_card,
                 char_data: &m.char_data,
+                name_color: gc_char::shown_name_color(
+                    &m.char_data,
+                    online.get(&m.guild_card).is_some_and(Online::is_marked),
+                ),
             })
             .collect()
     }
@@ -218,6 +222,10 @@ struct Online {
     info_board: Vec<u8>,
     /// Lobby arrow colour (0x89 / `$arrow`); 0 = none.
     arrow: u32,
+    /// Has the moderator role (read at login and by `moderation::enforce`).
+    moderator: bool,
+    /// `$gm hide`: a moderator playing unnoticed, for this session.
+    hide_marker: bool,
     /// The floor the player last reported in a game (6x1F/6x21); None outside games. For the admin console.
     floor: Option<u32>,
     /// Item commands from this player that did not add up (`items`), this session.
@@ -228,6 +236,22 @@ struct Online {
     challenge_cleared: (u16, u8),
     /// Choice-search settings (0x61/0x98, 0xC2); None = the player opted out of choice search.
     choice: Option<gc_card::ChoiceConfig>,
+}
+
+impl Online {
+    /// Shown as a moderator: orange arrow and name.
+    fn is_marked(&self) -> bool {
+        self.moderator && !self.hide_marker
+    }
+
+    /// The arrow others see. Orange is for moderators.
+    fn shown_arrow(&self) -> u32 {
+        match self.arrow {
+            _ if self.is_marked() => gc_lobby::ARROW_ORANGE,
+            gc_lobby::ARROW_ORANGE => 0,
+            other => other,
+        }
+    }
 }
 
 /// What became of a simple mail.
@@ -432,6 +456,8 @@ impl Ship {
                 auto_reply: None,
                 info_board: Vec::new(),
                 arrow: 0,
+                moderator: false,
+                hide_marker: false,
                 floor: None,
                 item_warnings: 0,
                 language: 1,
@@ -477,6 +503,43 @@ impl Ship {
         })
     }
 
+    /// Whether the account has the moderator role now. Lobbies see the arrow at once, the name at the next join.
+    pub fn set_moderator(&mut self, guild_card: u32, moderator: bool) {
+        self.change_marker(guild_card, |o| o.moderator = moderator);
+    }
+
+    /// `$gm hide` / `$gm show`.
+    pub fn hide_marker(&mut self, guild_card: u32, hide: bool) {
+        self.change_marker(guild_card, |o| o.hide_marker = hide);
+    }
+
+    fn change_marker(&mut self, guild_card: u32, change: impl FnOnce(&mut Online)) {
+        let Some(o) = self.online.get_mut(&guild_card) else {
+            return;
+        };
+        let before = o.is_marked();
+        change(o);
+        if o.is_marked() != before
+            && let Some(room) = self.find(guild_card)
+        {
+            self.send_arrows(room);
+        }
+    }
+
+    pub fn is_marked(&self, guild_card: u32) -> bool {
+        self.online.get(&guild_card).is_some_and(Online::is_marked)
+    }
+
+    /// `$gm`: tell everyone online that this player is a moderator.
+    pub fn announce_moderator(&self, guild_card: u32) {
+        let Some(o) = self.online.get(&guild_card) else {
+            return;
+        };
+        let name = o.name.strip_prefix(b"\tE").or(o.name.strip_prefix(b"\tJ"));
+        let text = [b"\tE", name.unwrap_or(&o.name), b" is a GM"].concat();
+        self.announce(&gc_game::text_message(&text));
+    }
+
     /// 0x89 / `$arrow`: set one's arrow colour; everyone in the lobby gets the new 0x88 (newserv `on_89`).
     pub fn set_arrow(&mut self, (room, _): Place, guild_card: u32, color: u32) {
         if let Some(o) = self.online.get_mut(&guild_card) {
@@ -496,7 +559,9 @@ impl Ship {
             .map(|(_, m)| {
                 (
                     m.guild_card,
-                    self.online.get(&m.guild_card).map_or(0, |o| o.arrow),
+                    self.online
+                        .get(&m.guild_card)
+                        .map_or(0, Online::shown_arrow),
                 )
             })
             .collect();
@@ -760,7 +825,7 @@ impl Ship {
             out,
         });
         let (leader, li8) = (lobby.leader, li as u8);
-        let all = lobby.lobby_players();
+        let all = lobby.lobby_players(&self.online);
         let me = all
             .iter()
             .find(|p| p.client_id == id)
@@ -1102,7 +1167,7 @@ impl Ship {
         let g = &self.games[&gid];
         let me = g
             .slots
-            .lobby_players()
+            .lobby_players(&self.online)
             .into_iter()
             .find(|p| p.client_id == id)
             .expect("just inserted");

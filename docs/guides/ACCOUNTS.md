@@ -39,6 +39,13 @@ Moderators get these in-game chat commands:
 
 | Command | Does |
 |---|---|
-| `$kick`, `$mute`, `$ban` | Moderate a player |
+| `$kick`, `$mute`, `$unmute`, `$ban`, `$unban` | Moderate a player. Without hours, a mute or ban has no end |
 | `$ann` | Announce to everyone |
+| `$gm` | Tell everyone online that you are a GM |
+| `$gm hide`, `$gm show` | Hide or show your GM arrow and name |
 | `$event`, `$allevent` | Set this lobby's event, or every lobby's |
+
+In lobbies, moderators have an orange arrow and an orange name. Nobody else can use orange. A change to the arrow shows
+at once; the name follows when the moderator next enters a lobby.
+
+The admin console's Help page lists every command, with examples.

@@ -2,6 +2,12 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## Unreleased
+
+- Moderators have an orange arrow and an orange name in lobbies, and nobody else can use orange.
+- `$gm` tells everyone online that you are a GM. `$gm hide` and `$gm show` turn the arrow and name off and on.
+- The admin console has a Help page with every in-game command.
+
 ## 0.3.1
 
 - The Linux package runs on Ubuntu 22.04 and Debian 12 again (0.3.0 needed a newer system).

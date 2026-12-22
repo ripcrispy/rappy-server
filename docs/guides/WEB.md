@@ -58,6 +58,7 @@ bind = "127.0.0.1:8090"     # this machine only, unless allow_remote = true
 | MOTD | The message of the day: players see it in the game after login, before the main menu. Start from a template or write your own, up to 480 characters and 10 lines (what fits without scrolling). A preview shows it as in the game. Add colours, live details (players online, event, drop rates) and start and end times. Earlier messages are kept, to put up again. Also here: random tips for when no message is up, and a restart or shutdown countdown that warns everyone online (you restart the server yourself). |
 | Console | The live log (filter, pause, download), and a command line with autocomplete and history. `help` lists the commands. |
 | Config | The config file with Check and Save. The old file is kept as `.bak`. |
+| Help | Every in-game command for players and moderators, with examples |
 
 The public site links to the console when `[admin]` is set. To reach a remote server's console, use an SSH tunnel
 (see [LINUX.md](../../packaging/linux/LINUX.md#admin-console)).

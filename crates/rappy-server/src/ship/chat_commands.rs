@@ -4,6 +4,7 @@
 
 use super::{Place, Room, Ship};
 use rappy_protocol::gc_game;
+use rappy_protocol::gc_lobby;
 use std::borrow::Cow;
 
 /// What a chat line is.
@@ -49,7 +50,7 @@ const PASSWORD_MAX: usize = 16;
 
 const HELP: &str = "\tC6$li\tC7  this lobby or game\n\tC6$si\tC7  server status\n\
                     \tC6$password [text]\tC7  lock or unlock\n  your game (leader)\n\tC6$solo\tC7  one-person game (leader,\n  alone; again to open)\n\tC6$arrow <colour>\tC7  lobby arrow\n\tC6$$\tC7  say something starting with $\n\
-                    Moderators: $kick, $mute,\n  $unmute, $ban, $unban, $ann,\n  $event, $allevent";
+                    Moderators: $kick, $mute,\n  $unmute, $ban, $unban, $ann,\n  $event, $allevent, $gm";
 
 impl Ship {
     /// Run a command for the player at `place`; returns the 0xB0 reply for the speaker.
@@ -146,7 +147,9 @@ impl Ship {
             .map(|i| i as u32)
             .or_else(|| name.parse::<u32>().ok().filter(|&n| n <= 0x0C));
         let Some(color) = color else {
-            return format!("Colours: {}\nor 0-12", ARROW_COLORS[1..].join(", "));
+            let free = ARROW_COLORS[1..].iter().filter(|&&c| c != "orange");
+            let free: Vec<&str> = free.copied().collect();
+            return format!("Colours: {}\nor 0-12", free.join(", "));
         };
         let Some(guild_card) = self.slots(place.0).and_then(|s| {
             s.slots
@@ -156,6 +159,12 @@ impl Ship {
         }) else {
             return "\tC4No lobby info".into();
         };
+        if self.is_marked(guild_card) {
+            return "You have the GM arrow.\nUse $gm hide first.".into();
+        }
+        if color == gc_lobby::ARROW_ORANGE {
+            return "\tC4Orange is for\nmoderators.".into();
+        }
         self.set_arrow(place, guild_card, color);
         "Arrow set.".into()
     }
@@ -228,6 +237,20 @@ fn uptime(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console's Help page has every command `$help` names.
+    #[test]
+    fn the_help_page_lists_every_command() {
+        let page = include_str!("../../assets/console.html");
+        let is_word = |c: char| c == '$' || c.is_ascii_lowercase();
+        let named = HELP
+            .split(|c| !is_word(c))
+            .filter(|w| w.starts_with('$') && w.len() > 1);
+        assert_eq!(named.clone().count(), 15);
+        for command in named {
+            assert!(page.contains(&format!("<td><code>{command}")), "{command}");
+        }
+    }
 
     #[test]
     fn lines_are_classified() {

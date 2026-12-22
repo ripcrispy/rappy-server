@@ -15,6 +15,8 @@ pub const CMD_LOBBY_CHANGE: u8 = 0x84;
 /// S→C arrow colours of everyone in the lobby; C→S 0x89 (header-only, `flags` = colour) sets one's own.
 pub const CMD_ARROWS: u8 = 0x88;
 pub const CMD_SET_ARROW: u8 = 0x89;
+/// Arrow colour kept for moderators; the game's own menu only offers 0-4.
+pub const ARROW_ORANGE: u32 = 7;
 /// Subcommands 6x22/6x23 (set player visible): the joiner is ready, so arrows sent now are not ignored (newserv).
 pub const SUB_SET_VISIBLE: [u8; 2] = [0x22, 0x23];
 
@@ -93,6 +95,8 @@ pub struct LobbyPlayer<'a> {
     pub client_id: u8,
     pub guild_card: u32,
     pub char_data: &'a CharData,
+    /// Shown instead of the one in `char_data` (`gc_char::shown_name_color`).
+    pub name_color: u32,
 }
 
 /// 0x67 (to the joiner, all players) or 0x68 (to others, the joiner only).
@@ -124,6 +128,8 @@ pub fn join_lobby(
         e[12..16].copy_from_slice(&u32::from(pl.client_id).to_le_bytes());
         e[16..32].copy_from_slice(&pl.char_data[NAME_OFFSET..NAME_OFFSET + 16]);
         e[32..].copy_from_slice(pl.char_data);
+        let color = 32 + crate::gc_char::NAME_COLOR;
+        e[color..color + 4].copy_from_slice(&pl.name_color.to_le_bytes());
     }
     packet(command, players.len() as u8, &p)
 }
@@ -257,6 +263,7 @@ mod tests {
                 client_id: 3,
                 guild_card: 42,
                 char_data: &cd,
+                name_color: 0xFFFF_8000,
             }],
         );
         assert_eq!(p.len(), 0x32E0);
@@ -269,6 +276,7 @@ mod tests {
         );
         assert_eq!(&e[16..20], b"ALIS");
         assert_eq!(e[32], 0xAA);
+        assert_eq!(e[32 + 0x388..32 + 0x38C], [0, 0x80, 0xFF, 0xFF]);
         assert_eq!(remove_player(5, 2), vec![0x69, 5, 8, 0, 5, 2, 1, 0]);
     }
 

@@ -1,5 +1,6 @@
 //! Moderator chat commands: `$kick`, `$mute`, `$unmute`, `$ban`, `$unban`, `$ann`, and `$event` / `$allevent`
-//! (newserv's lobby holiday events: this lobby / every lobby; not audited, they only change decorations). They need the `moderator` role
+//! (newserv's lobby holiday events: this lobby / every lobby; not audited, they only change decorations), and `$gm`
+//! (tell everyone who you are; `hide` / `show` your orange arrow and name). They need the `moderator` role
 //! (migration 0006), read from the database on every use so a revoked role stops working at once. Actions go
 //! through `moderation` like the CLI (audited, actor `mod:<username>`), so the 5 s enforcement tick applies them.
 
@@ -11,7 +12,7 @@ use rappy_protocol::gc_game;
 pub fn is_mod_command(name: &[u8]) -> bool {
     matches!(
         name,
-        b"kick" | b"mute" | b"unmute" | b"ban" | b"unban" | b"ann" | b"event" | b"allevent"
+        b"kick" | b"mute" | b"unmute" | b"ban" | b"unban" | b"ann" | b"event" | b"allevent" | b"gm"
     )
 }
 
@@ -42,6 +43,19 @@ fn parse(name: &[u8], args: &[u8], resolve: impl Fn(&[u8]) -> Vec<u32>) -> Resul
             target: None,
             hours: None,
             text: args.trim().to_owned(),
+            event: None,
+        });
+    }
+    if command == "gm" {
+        let text = args.trim().to_ascii_lowercase();
+        if !matches!(text.as_str(), "" | "show" | "hide") {
+            return Err("Usage: $gm\nor $gm hide, $gm show".into());
+        }
+        return Ok(Request {
+            command,
+            target: None,
+            hours: None,
+            text,
             event: None,
         });
     }
@@ -96,7 +110,14 @@ fn parse(name: &[u8], args: &[u8], resolve: impl Fn(&[u8]) -> Vec<u32>) -> Resul
 enum Outcome {
     Reply(String),
     Announce(String),
-    Event { all: bool, event: u8 },
+    Event {
+        all: bool,
+        event: u8,
+    },
+    /// `$gm`: None = announce, Some = hide the marker or show it.
+    Gm {
+        hide: Option<bool>,
+    },
 }
 
 /// Run a moderator command for `actor` (guild card = account id) at `place`; returns the 0xB0 reply for the
@@ -134,6 +155,20 @@ pub async fn run(
                 .announce(&notice);
             "Announced.".into()
         }
+        Ok(Outcome::Gm { hide }) => {
+            let mut ship = ship.lock().unwrap_or_else(|e| e.into_inner());
+            match hide {
+                None => {
+                    ship.announce_moderator(actor);
+                    "Everyone was told.".into()
+                }
+                Some(hide) => {
+                    ship.hide_marker(actor, hide);
+                    let state = if hide { "off" } else { "on" };
+                    format!("GM arrow {state}. Your name\nfollows in the next lobby.")
+                }
+            }
+        }
         Ok(Outcome::Event { all, event }) => {
             let mut ship = ship.lock().unwrap_or_else(|e| e.into_inner());
             let name = rappy_protocol::gc_lobby::EVENT_NAMES[usize::from(event)];
@@ -168,6 +203,11 @@ fn execute(conn: &mut rusqlite::Connection, actor: u32, req: Request) -> Result<
         return Ok(Outcome::Event {
             all: req.command == "allevent",
             event,
+        });
+    }
+    if req.command == "gm" {
+        return Ok(Outcome::Gm {
+            hide: (!req.text.is_empty()).then_some(req.text == "hide"),
         });
     }
     let Some(target) = req.target else {
@@ -251,6 +291,8 @@ mod tests {
         assert!(is_mod_command(b"ann") && !is_mod_command(b"li"));
         assert_eq!(p(b"event", b" xmas ").unwrap().event, Some(1));
         assert_eq!(p(b"allevent", b"0").unwrap().event, Some(0));
+        assert_eq!(p(b"gm", b" Hide ").unwrap().text, "hide");
+        assert!(p(b"gm", b"off").unwrap_err().contains("Usage"));
         assert!(p(b"event", b"party").unwrap_err().contains("xmas"));
     }
 }

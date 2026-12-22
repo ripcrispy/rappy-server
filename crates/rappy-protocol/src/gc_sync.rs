@@ -223,6 +223,18 @@ pub fn quest_flags(to: u8, flags: impl Iterator<Item = (u8, u16, bool)>) -> Vec<
         .collect()
 }
 
+/// Name colour in a 6x70: visual config at 0xD0 (newserv `G_SyncPlayerDispAndInventory_GC_6x70`).
+const PLAYER_NAME_COLOR: usize = 0xE8;
+
+/// Give a player's own 6x70 the name colour it may have (`gc_char::allowed_name_color`). Other commands are left alone.
+pub fn set_name_color(sub: &mut [u8], moderator: bool) {
+    if sub.len() == PLAYER_LEN && sub[0] == 0x70 {
+        let at = &mut sub[PLAYER_NAME_COLOR..PLAYER_NAME_COLOR + 4];
+        let own = u32::from_le_bytes(at.try_into().expect("4 bytes"));
+        at.copy_from_slice(&crate::gc_char::allowed_name_color(own, moderator).to_le_bytes());
+    }
+}
+
 /// A player's own 6x70, sent again to `to` with who and where the server knows them to be. None unless `original`
 /// is a GameCube 6x70.
 pub fn player(
@@ -360,5 +372,16 @@ mod tests {
         assert_eq!(d[..8], [0x58, 2, 0x16, 0, 2, 0, 0x40, 2]);
         assert_eq!(d[0x18..0x20], [1, 0, 2, 0, 3, 0, 4, 0]);
         assert_eq!(player(0, &[0x70; 8], 0, 0, 0), None);
+
+        let mut p = vec![0u8; PLAYER_LEN];
+        p[0] = 0x70;
+        p[0xE8..0xEC].copy_from_slice(&0xFFFF_8000u32.to_le_bytes());
+        set_name_color(&mut p, false);
+        assert_eq!(p[0xE8..0xEC], [0xFF; 4], "nobody else is orange");
+        set_name_color(&mut p, true);
+        assert_eq!(p[0xE8..0xEC], [0, 0x80, 0xFF, 0xFF]);
+        let mut other = vec![0x60; PLAYER_LEN];
+        set_name_color(&mut other, true);
+        assert_eq!(other, vec![0x60; PLAYER_LEN]);
     }
 }
