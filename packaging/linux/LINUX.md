@@ -13,10 +13,17 @@ Tested on Ubuntu 24.04 (x86_64).
 
 ## 1. Get the program
 
-Use a release archive (`rappy-server-<version>-linux-<arch>.tar.gz`), or build one from a checkout:
+Download `rappy-server-<version>-linux-x86_64.tar.gz` and `SHA256SUMS.txt` from the
+[releases page](https://github.com/ripcrispy/rappy-server/releases), and check the download:
 
 ```sh
-packaging/linux/package.sh        # needs Rust (rustup) and a C compiler (gcc); prints dist/<archive>
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+Or build an archive from a checkout:
+
+```sh
+packaging/linux/package.sh        # needs Rust (rustup), gcc and Python 3; prints dist/<archive>
 ```
 
 ## 2. Install

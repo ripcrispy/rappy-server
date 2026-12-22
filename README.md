@@ -38,7 +38,12 @@
 
 Progress details: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
-## Quick start
+## Download
+
+Ready-made programs for Windows and Linux, with their SHA-256 hashes, are on the
+[releases page](https://github.com/ripcrispy/rappy-server/releases). Each has a short guide inside.
+
+## Build from source
 
 ```sh
 cargo build --release
@@ -57,6 +62,7 @@ Players then open the public site's **How to connect** tab, or follow
 | Guide | Covers |
 |---|---|
 | [Running the server](docs/guides/RUNNING.md) | Build, config, tray, backups |
+| [Windows](packaging/windows/WINDOWS.md) | Install and run from a release |
 | [Linux service](packaging/linux/LINUX.md) | Install and run with systemd |
 | [Public site and admin console](docs/guides/WEB.md) | Registration, AR codes, the web console |
 | [Accounts and moderation](docs/guides/ACCOUNTS.md) | Accounts, licences, bans, roles |
@@ -71,7 +77,7 @@ config/      example configuration (your own config is gitignored)
 content/     your quests and game data (gitignored)
 crates/      Rust workspace: protocol and server
 docs/        guides, research, architecture and status
-packaging/   Linux service and release scripts
+packaging/   Windows and Linux release scripts, Linux service
 ```
 
 ## License

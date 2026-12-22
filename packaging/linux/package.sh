@@ -18,6 +18,7 @@ cp "$target/release/rappy-server" packaging/linux/install.sh packaging/linux/rap
   packaging/linux/LINUX.md README.md LICENSE "$stage/$name/"
 cp config/rappy.example.toml "$stage/$name/"
 cp -r LICENSES "$stage/$name/"
+python3 packaging/third_party_licenses.py "$(rustc -vV | sed -n 's/^host: //p')" "$stage/$name/LICENSES/third-party.txt"
 chmod 0755 "$stage/$name/rappy-server" "$stage/$name/install.sh"
 
 mkdir -p dist
