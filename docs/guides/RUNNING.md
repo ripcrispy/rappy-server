@@ -1,0 +1,79 @@
+# Running the server
+
+Examples use `rappy-server`. On Windows that is `.\target\release\rappy-server.exe`, or `rs` in the tray's admin
+prompt.
+
+## Build
+
+| System | Needs |
+|---|---|
+| Windows | [Rust](https://rustup.rs) and Visual Studio C++ Build Tools with a Windows SDK |
+| Linux | [Rust](https://rustup.rs) and a C compiler (`gcc`) |
+
+rustup installs the pinned Rust version (`rust-toolchain.toml`) by itself.
+
+```sh
+cargo test --workspace
+cargo build --release
+```
+
+## Configure
+
+```sh
+cp config/rappy.example.toml config/rappy.toml
+rappy-server check-config
+```
+
+The example config explains every section. Enable `[gc_login]` to accept GameCube players.
+
+| Option | Default |
+|---|---|
+| `--config <file>` | `config/rappy.toml` |
+| `--data-dir <dir>` | `paths.data_dir` from the config |
+
+## Run
+
+```sh
+rappy-server run       # Ctrl+C stops it and closes the database cleanly
+rappy-server health    # exit 0 when the database is present, migrated and intact
+```
+
+- Only one server can use a data directory at a time.
+- Most config and content changes load within about 10 seconds, without a restart. The log says what reloaded.
+- Listener addresses and limits need a restart.
+
+## Windows tray
+
+`rappy-server-tray.exe` runs the server with an icon in the notification area instead of a console window.
+
+```powershell
+.\target\release\rappy-server-tray.exe                        # uses config\rappy.toml
+.\target\release\rappy-server-tray.exe --config path\to\rappy.toml
+```
+
+| Menu item | Does |
+|---|---|
+| Status line | Players online |
+| Open web console | The [admin console](WEB.md#admin-console) (if `[admin]` is set) |
+| Open server console | The live log |
+| Open admin prompt | PowerShell where `rs <command>` runs commands against this server |
+| Open the public site | The [public site](WEB.md#public-site) (if `[web]` is set) |
+| Edit config file / Open data folder | As named |
+| Restart server | Restarts with the current config, listeners included |
+| Exit | Stops the server cleanly |
+
+The log is also written to `<data_dir>/logs/rappy-server.log`.
+
+## Linux
+
+See [packaging/linux/LINUX.md](../../packaging/linux/LINUX.md) to install it as a systemd service.
+
+## Backups
+
+Backups work while the server runs. Restoring needs it stopped, and saves the current database first.
+
+```sh
+rappy-server backup create      # data/backups/rappy-<UTC time>.sqlite3
+rappy-server backup list
+rappy-server backup restore --from data/backups/rappy-20261220-120000.sqlite3 --yes
+```

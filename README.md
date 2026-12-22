@@ -1,0 +1,84 @@
+<p align="center">
+  <img src="crates/rappy-server/assets/rappy-server.png" alt="rappy-server logo" width="160">
+</p>
+
+<h1 align="center">rappy-server</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/status-early%20development-yellow" alt="Status: early development">
+  <img src="https://img.shields.io/badge/rust-1.99-orange?logo=rust" alt="Rust 1.99">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-blue" alt="Platforms: Windows and Linux">
+  <img src="https://img.shields.io/badge/GameCube-Ep%20I%20%26%20II%20Plus-8A2BE2" alt="GameCube Ep I & II Plus">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+</p>
+
+<p align="center">A Phantasy Star Online server written in Rust.</p>
+
+## Features
+
+- **Online play**: login, lobbies, chat, teams, guild cards, mail, trading and symbol chat
+- **Quests**: online, battle, challenge and download quests, imported from newserv-style folders
+- **Lobby events**: scheduled by date, or forced from the config
+- **Public site**: who's online, how to connect, and self-service registration
+- **Admin console**: live log, commands, player moderation, item tracking and a config editor
+- **Moderation**: bans, IP bans, mutes, kicks, roles and an audit log
+- **Live reload**: most config and content changes apply without a restart
+- **Runs anywhere**: Windows (with a tray icon) and Linux (systemd service)
+
+## Platform support
+
+| Client | Status |
+|---|---|
+| GameCube: Ep I & II Plus | ✅ Supported (tested with the US disc in Dolphin) |
+| Rappy (our own client) | 🚧 Planned, in development |
+| Dreamcast | 📋 Planned |
+| Xbox | 📋 Planned |
+
+Progress details: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
+
+## Quick start
+
+```sh
+cargo build --release
+cp config/rappy.example.toml config/rappy.toml    # enable [gc_login], [web] and [admin]
+./target/release/rappy-server check-config
+./target/release/rappy-server run
+```
+
+On Windows, run `.\target\release\rappy-server-tray.exe` for the tray icon instead.
+
+Players then open the public site's **How to connect** tab, or follow
+[docs/guides/DOLPHIN.md](docs/guides/DOLPHIN.md).
+
+## Documentation
+
+| Guide | Covers |
+|---|---|
+| [Running the server](docs/guides/RUNNING.md) | Build, config, tray, backups |
+| [Linux service](packaging/linux/LINUX.md) | Install and run with systemd |
+| [Public site and admin console](docs/guides/WEB.md) | Registration, AR codes, the web console |
+| [Accounts and moderation](docs/guides/ACCOUNTS.md) | Accounts, licences, bans, roles |
+| [Quests, events and game data](docs/guides/CONTENT.md) | Quests, item tracking, events, chat filter |
+| [Connecting with Dolphin](docs/guides/DOLPHIN.md) | Player setup, the AR code, same-PC hosting |
+| [Architecture](docs/architecture/OVERVIEW.md) | How the server is built |
+
+## Project layout
+
+```text
+config/      example configuration (your own config is gitignored)
+content/     your quests and game data (gitignored)
+crates/      Rust workspace: protocol and server
+docs/        guides, research, architecture and status
+packaging/   Linux service and release scripts
+```
+
+## License
+
+[MIT](LICENSE). Bundled third-party notices are in [LICENSES/](LICENSES/).
+
+## Legal
+
+- This repository contains no game files. Quests and game data are supplied by each server's operator.
+- A few small tables come from MIT-licensed projects (newserv, pso-decomp).
+- Provenance: [docs/research/LICENSES_AND_PROVENANCE.md](docs/research/LICENSES_AND_PROVENANCE.md).
+- Phantasy Star Online is a trademark of SEGA. This project is not affiliated with SEGA.

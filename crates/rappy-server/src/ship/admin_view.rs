@@ -1,0 +1,348 @@
+//! What the web admin console sees and does in the ship: players (room, team, floor, character), teams (settings,
+//! running quest) and lobbies; warping a stuck player and messaging one.
+
+use super::{Room, Ship};
+use crate::characters;
+use rappy_protocol::{gc_game, gc_lobby, header};
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    pub server: String,
+    pub players: Vec<PlayerView>,
+    pub teams: Vec<TeamView>,
+    pub lobbies: Vec<LobbyView>,
+    /// Failed item checks, newest first (the last 100).
+    pub item_warnings: Vec<super::ItemWarning>,
+    /// `[items] enforce`: failed checks are blocked, not only logged.
+    pub item_enforce: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlayerView {
+    pub guild_card: u32,
+    pub name: String,
+    pub ip: String,
+    /// "Main menu", "Lobby 3" or the team's name.
+    pub place: String,
+    pub team: Option<u32>,
+    /// Floor name in a game (from the player's own 6x1F/6x21; a quest may lay floors out differently).
+    pub floor: Option<String>,
+    pub level: Option<u32>,
+    pub class: Option<String>,
+    pub section_id: Option<String>,
+    pub muted: bool,
+    /// Item commands that did not add up this session (`items`).
+    pub item_warnings: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TeamView {
+    pub id: u32,
+    pub name: String,
+    pub episode: u8,
+    pub difficulty: &'static str,
+    pub mode: crate::quests::Mode,
+    pub section_id: String,
+    pub event: &'static str,
+    pub locked: bool,
+    /// One-person game (`$solo`).
+    pub solo: bool,
+    /// Items lying on the floors.
+    pub floor_items: usize,
+    /// Guild cards, leader first.
+    pub players: Vec<u32>,
+    pub quest: Option<QuestView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuestView {
+    pub number: u32,
+    pub name: String,
+    pub category: String,
+    /// Some members are still downloading or loading it.
+    pub loading: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ItemView {
+    pub id: String,
+    pub name: String,
+    pub kind: &'static str,
+    /// For a stack of tools.
+    pub count: Option<u8>,
+    pub hex: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LobbyView {
+    pub number: usize,
+    pub players: usize,
+    pub event: &'static str,
+}
+
+const DIFFICULTIES: [&str; 4] = ["Normal", "Hard", "Very Hard", "Ultimate"];
+
+/// Floor names by episode and floor number (newserv `StaticGameData.cc` `floor_defs` @e37f12ab, MIT).
+const EP1_FLOORS: [&str; 18] = [
+    "Pioneer 2",
+    "Forest 1",
+    "Forest 2",
+    "Cave 1",
+    "Cave 2",
+    "Cave 3",
+    "Mine 1",
+    "Mine 2",
+    "Ruins 1",
+    "Ruins 2",
+    "Ruins 3",
+    "Dragon",
+    "De Rol Le",
+    "Vol Opt",
+    "Dark Falz",
+    "Lobby",
+    "Spaceship (battle)",
+    "Palace (battle)",
+];
+const EP2_FLOORS: [&str; 18] = [
+    "Lab",
+    "VR Temple Alpha",
+    "VR Temple Beta",
+    "VR Spaceship Alpha",
+    "VR Spaceship Beta",
+    "Central Control Area",
+    "Jungle North",
+    "Jungle East",
+    "Mountain",
+    "Seaside",
+    "Seabed Upper",
+    "Seabed Lower",
+    "Gal Gryphon",
+    "Olga Flow",
+    "Barba Ray",
+    "Gol Dragon",
+    "Seaside (night)",
+    "Control Tower",
+];
+
+pub fn floor_name(episode: u8, floor: u32) -> String {
+    let table = if episode == 2 {
+        &EP2_FLOORS
+    } else {
+        &EP1_FLOORS
+    };
+    usize::try_from(floor)
+        .ok()
+        .and_then(|f| table.get(f))
+        .map_or_else(|| format!("Floor {floor}"), |n| (*n).to_string())
+}
+
+fn text(bytes: &[u8]) -> String {
+    let b = bytes
+        .strip_prefix(b"\tE")
+        .or(bytes.strip_prefix(b"\tJ"))
+        .unwrap_or(bytes);
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn event_name(event: u8) -> &'static str {
+    gc_lobby::EVENT_NAMES
+        .get(usize::from(event))
+        .copied()
+        .unwrap_or("?")
+}
+
+impl Ship {
+    pub fn admin_snapshot(&self) -> Snapshot {
+        let mut players: Vec<PlayerView> = self
+            .online
+            .iter()
+            .map(|(&gc, o)| {
+                let room = self.find(gc);
+                let member = room.and_then(|r| self.slots(r)).and_then(|s| {
+                    s.members()
+                        .find(|(_, m)| m.guild_card == gc)
+                        .map(|(_, m)| m)
+                });
+                let (place, team, floor) = match room {
+                    None => ("Main menu".to_string(), None, None),
+                    Some(Room::Lobby(i)) => (format!("Lobby {}", i + 1), None, None),
+                    Some(Room::Game(id)) => {
+                        let g = &self.games[&id];
+                        (
+                            text(&g.settings.name),
+                            Some(id),
+                            o.floor.map(|f| floor_name(g.settings.episode, f)),
+                        )
+                    }
+                };
+                PlayerView {
+                    guild_card: gc,
+                    name: text(&o.name),
+                    ip: o.ip.to_string(),
+                    place,
+                    team,
+                    floor,
+                    level: member.map(|m| characters::level(&m.char_data[..])),
+                    class: member.map(|m| {
+                        let c = characters::class(&m.char_data[..]);
+                        characters::CLASS_NAMES
+                            .get(usize::from(c))
+                            .unwrap_or(&"?")
+                            .to_string()
+                    }),
+                    section_id: member.map(|m| {
+                        let s = gc_game::section_id(&m.char_data);
+                        characters::SECTION_IDS
+                            .get(usize::from(s))
+                            .unwrap_or(&"?")
+                            .to_string()
+                    }),
+                    muted: self.muted.contains(&gc),
+                    item_warnings: o.item_warnings,
+                }
+            })
+            .collect();
+        players.sort_by_key(|p| p.guild_card);
+        let teams = self
+            .games
+            .iter()
+            .map(|(&id, g)| {
+                let mut members: Vec<(u8, u32)> =
+                    g.slots.members().map(|(i, m)| (i, m.guild_card)).collect();
+                members.sort_by_key(|&(i, _)| (i != g.slots.leader, i));
+                TeamView {
+                    id,
+                    name: text(&g.settings.name),
+                    episode: g.settings.episode,
+                    difficulty: DIFFICULTIES
+                        .get(usize::from(g.settings.difficulty))
+                        .copied()
+                        .unwrap_or("?"),
+                    mode: g.settings.mode,
+                    section_id: characters::SECTION_IDS
+                        .get(usize::from(g.section_id))
+                        .unwrap_or(&"?")
+                        .to_string(),
+                    event: event_name(g.event),
+                    locked: !g.settings.password.is_empty(),
+                    solo: g.solo,
+                    floor_items: g.items.floor_items(),
+                    players: members.into_iter().map(|(_, gc)| gc).collect(),
+                    quest: g.quest.quest.as_ref().map(|q| QuestView {
+                        number: q.number,
+                        name: q.name.clone(),
+                        category: q.category.clone(),
+                        loading: g.quest.loading.iter().any(|&l| l),
+                    }),
+                }
+            })
+            .collect();
+        let lobbies = self
+            .lobbies
+            .iter()
+            .enumerate()
+            .map(|(i, l)| LobbyView {
+                number: i + 1,
+                players: l.count(),
+                event: event_name(self.lobby_events[i]),
+            })
+            .collect();
+        Snapshot {
+            server: String::from_utf8_lossy(&self.name).into_owned(),
+            players,
+            teams,
+            lobbies,
+            item_warnings: self.item_log.iter().rev().take(100).cloned().collect(),
+            item_enforce: self.item_enforce,
+        }
+    }
+
+    /// Move a player in a game to `floor` (0 = Pioneer 2 / the Lab), for someone stuck: a 6x94 sent privately to
+    /// their own client, which warps itself (newserv `send_warp`).
+    pub fn warp_player(&self, guild_card: u32, floor: u16) -> Result<String, String> {
+        let Some(Room::Game(id)) = self.find(guild_card) else {
+            return Err("that player is not in a team".into());
+        };
+        let g = &self.games[&id];
+        let (cid, m) = g
+            .slots
+            .members()
+            .find(|(_, m)| m.guild_card == guild_card)
+            .ok_or("that player is not in a team")?;
+        let [lo, hi] = floor.to_le_bytes();
+        m.out
+            .send(header::packet(0x62, cid, &[0x94, 2, 0, 0, lo, hi, 0, 0]));
+        Ok(format!(
+            "warped to {}",
+            floor_name(g.settings.episode, u32::from(floor))
+        ))
+    }
+
+    /// A player's tracked inventory (names from the imported item names, when there).
+    pub fn player_inventory(&self, guild_card: u32) -> Result<Vec<ItemView>, String> {
+        let Some(Room::Game(id)) = self.find(guild_card) else {
+            return Err("items are tracked in teams; that player is not in one".into());
+        };
+        let g = &self.games[&id];
+        let (cid, _) = g
+            .slots
+            .members()
+            .find(|(_, m)| m.guild_card == guild_card)
+            .ok_or("that player is not in a team")?;
+        let inv = g.items.inventory(cid).ok_or("no tracked inventory")?;
+        const KINDS: [&str; 5] = ["weapon", "armor", "mag", "tool", "meseta"];
+        Ok(inv
+            .iter()
+            .map(|i| {
+                let kind = KINDS.get(usize::from(i[0])).copied().unwrap_or("?");
+                ItemView {
+                    id: format!("{:08X}", crate::items::item_id(i)),
+                    name: self.item_names.name(i).unwrap_or(kind).to_string(),
+                    kind,
+                    count: (i[0] == 3 && i[5] > 1).then_some(i[5]),
+                    hex: i.iter().map(|b| format!("{b:02X}")).collect(),
+                }
+            })
+            .collect())
+    }
+
+    /// The same as text, one line per item, for the console's `items` command.
+    pub fn player_items(&self, guild_card: u32) -> Result<String, String> {
+        let items = self.player_inventory(guild_card)?;
+        if items.is_empty() {
+            return Ok("empty inventory".into());
+        }
+        Ok(items
+            .iter()
+            .map(|i| {
+                let count = i.count.map(|c| format!(" x{c}")).unwrap_or_default();
+                format!("{}  {}{count}  {}", i.id, i.name, i.hex)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    /// A text message (0xB0) to one online player.
+    pub fn message_player(&self, guild_card: u32, message: &str) -> bool {
+        self.online.get(&guild_card).is_some_and(|o| {
+            o.out
+                .send(gc_game::text_message(format!("\tE{message}").as_bytes()));
+            true
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floors_by_episode() {
+        assert_eq!(floor_name(1, 0), "Pioneer 2");
+        assert_eq!(floor_name(1, 11), "Dragon");
+        assert_eq!(floor_name(2, 0), "Lab");
+        assert_eq!(floor_name(2, 17), "Control Tower");
+        assert_eq!(floor_name(1, 40), "Floor 40");
+    }
+}

@@ -1,0 +1,109 @@
+# rappy-server example configuration.
+# Copy to config/rappy.toml (gitignored) and edit. Relative paths resolve
+# against the directory containing this file. Unknown keys are rejected.
+
+[server]
+# Shown to operators; not yet sent to clients.
+name = "Rappy"
+
+[paths]
+# Database, backups and secrets live here. Override with --data-dir.
+data_dir = "../data"
+# Operator-supplied game content (quests in <content_dir>/quests/quests.toml). Never commit it.
+content_dir = "../content"
+
+[logging]
+# tracing env-filter syntax; the RUST_LOG environment variable overrides it.
+filter = "info"
+
+# GameCube Plus listener: licence check, login and lobbies on one connection.
+# Retail GC US Ep I&II Plus dials port 9103 (its disc's server table; seen live with Dolphin), older US
+# discs 9100 (newserv's port list). Legacy PSO encryption is not security:
+# expose this only on networks you trust. Remove the section to disable.
+# [gc_login]
+# bind = "0.0.0.0:9100"
+# Per-IP limits (defaults shown). Over-limit connections are closed at once.
+# max_connections_per_ip = 8
+# Failed licence checks allowed in a burst; then one more per minute.
+# max_failed_logins_per_ip = 5
+# Address players outside your network use to reach this listener (IPv4 and port), for the guild card
+# "Meet" button. Set it when the server sits behind NAT or port forwarding; otherwise leave it out.
+# public_address = "203.0.113.5:9103"
+# Optional second listener that greets like a ship (0x02, as a GC sees after a redirect) and takes the licence from
+# 0x9E. Only for clients that connect there directly, such as the Rappy client's lobby session; a retail GC uses
+# `bind`. No default: pick a free port.
+# ship_bind = "0.0.0.0:9101"
+
+# Information menu (main menu → Information). One [[information]] table per entry, up to 63.
+# title: up to 15 characters. summary: shown while the cursor is on it. text: shown when chosen.
+# ASCII only; "\n" starts a new line, "\t" starts a PSO escape such as "\tC6" (yellow) or "\tC7" (white).
+# Leave all entries out to hide the Information item.
+# [[information]]
+# title = "Rules"
+# summary = "Server rules"
+# text = "Be kind to other players.\nNo cheating, no item duplication."
+
+# Word filter: each listed word is replaced with * in lobby/game chat, simple mail and game names.
+# ASCII, case-insensitive, matched anywhere (so "ass" also masks "class"; prefer longer words).
+# [chat]
+# filtered_words = ["badword", "another bad phrase"]
+
+# DNS responder for GameCube clients: answers every A query with `address`, so a console whose DNS server is this
+# one connects here whatever host name the disc asks for (Plus asks for game04.st-pso.games.sega.net). The console
+# sends to UDP port 53. Not needed for Dolphin on the same PC (see docs/guides/DOLPHIN.md).
+# [dns]
+# bind = "0.0.0.0:53"
+# address = "192.168.1.10"
+
+# Lobby holiday events (decorations; quests with `V_Event` conditions need them). `default` applies outside every
+# period; periods are UTC month-day, inclusive, may wrap over the new year, and the first match wins. Moderators can
+# change one lobby with `$event <name>` or all with `$allevent <name>` until the next scheduled change. A game keeps
+# the event of the lobby it was made in.
+# Events (the name to use, then what it is):
+#   none       no event
+#   xmas       Christmas
+#   newyear    New Year
+#   val        Valentine's Day
+#   white      White Day
+#   easter     Easter
+#   spring     spring
+#   s-spring   spring, the other variant
+#   summer     summer
+#   s-summer   summer, the other variant
+#   fall       autumn
+#   hallo      Halloween
+#   sonic      Sonic's birthday
+#   wedding    wedding
+# override = "<name>" puts one event in every lobby whatever the date; remove it to go back to the schedule.
+# [events]
+# default = "none"
+# override = "hallo"   # this event in every lobby whatever the date; remove it to go back to the schedule
+# [[events.schedule]]
+# event = "xmas"
+# from = "12-01"
+# to = "12-26"
+# [[events.schedule]]
+# event = "newyear"
+# from = "12-27"
+# to = "01-07"
+
+# Item tracking: the server follows every floor item and inventory in each team. Commands that do not add up (an
+# item that was never there) are logged and counted in the web console; enforce = true also drops them (as newserv,
+# which disconnects). Leave it off until a few sessions show no warnings for honest play.
+# [items]
+# enforce = false
+
+# Web admin console: live log, commands, players and teams (map, quest), kick/ban/mute/unstick, config editor. Set
+# its password first: `rappy-server admin set-password` (reads it from stdin). Plain HTTP, so it may only listen on
+# this machine unless allow_remote = true (then only behind HTTPS or on a trusted network).
+# [admin]
+# bind = "127.0.0.1:8090"
+
+# Public site: who is online (names only), how to connect (Dolphin steps with an Action Replay code made at start-up
+# from gc_login.public_address, else the gc_login bind address, else dns.address when bound to 0.0.0.0), and
+# registration, where visitors pick an account name and
+# get a new GameCube serial and access key, shown once. With [admin] set, the header links to the console. Plain HTTP;
+# when it is reachable from outside, put an HTTPS reverse proxy in front (and see the note on proxies in TD-31).
+# [web]
+# bind = "127.0.0.1:8080"
+# registrations_per_ip_per_day = 3

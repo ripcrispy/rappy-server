@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rappy server console</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="/icon.png" alt="" width="36" height="36">
+    <h1 id="server">Rappy server</h1>
+    <span id="summary" class="muted"></span>
+    <button id="logout" class="ghost" hidden>Log out</button>
+  </header>
+
+  <main id="login" hidden>
+    <form id="login-form" class="card narrow">
+      <h2>Admin console</h2>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Log in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="app" hidden>
+    <nav role="tablist">
+      <button role="tab" data-tab="players" aria-selected="true">Players &amp; teams</button>
+      <button role="tab" data-tab="items" aria-selected="false">Items</button>
+      <button role="tab" data-tab="console" aria-selected="false">Console</button>
+      <button role="tab" data-tab="config" aria-selected="false">Config</button>
+    </nav>
+
+    <section id="tab-players" role="tabpanel">
+      <h2>Players online</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Player</th><th>Character</th><th>Where</th><th>Map</th><th>Quest</th><th>Address</th><th>Actions</th></tr></thead>
+          <tbody id="players"></tbody>
+        </table>
+      </div>
+      <p id="no-players" class="muted">Nobody is online.</p>
+      <h2>Teams</h2>
+      <div id="teams" class="cards"></div>
+      <p id="no-teams" class="muted">No teams right now.</p>
+      <h2>Lobbies</h2>
+      <div id="lobbies" class="chips"></div>
+    </section>
+
+    <section id="tab-items" role="tabpanel" hidden>
+      <div class="split">
+        <div>
+          <h2>Inventory</h2>
+          <div class="toolbar">
+            <label for="item-player">Player</label>
+            <select id="item-player"></select>
+          </div>
+          <p id="item-note" class="muted"></p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Item</th><th>Type</th><th>Count</th><th>ID</th><th>Raw data</th></tr></thead>
+              <tbody id="inventory"></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h2>Suspicious activity</h2>
+          <p id="item-mode" class="muted"></p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Time</th><th>Player</th><th>Team</th><th>What did not add up</th><th>Action</th></tr></thead>
+              <tbody id="warnings"></tbody>
+            </table>
+          </div>
+          <p id="no-warnings" class="muted">Nothing suspicious so far.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-console" role="tabpanel" hidden>
+      <div class="toolbar">
+        <input id="filter" type="search" placeholder="Filter the log" aria-label="Filter the log">
+        <label><input id="follow" type="checkbox" checked> Follow</label>
+        <button id="clear" class="ghost" type="button">Clear</button>
+      </div>
+      <pre id="log" aria-live="polite"></pre>
+      <form id="command-form" class="command">
+        <span class="prompt" aria-hidden="true">&gt;</span>
+        <div class="combo">
+          <input id="command" autocomplete="off" spellcheck="false" placeholder="Type a command, or help (Tab completes)"
+            aria-label="Command" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest">
+          <ul id="suggest" role="listbox" aria-label="Suggestions" hidden></ul>
+        </div>
+        <button type="submit">Run</button>
+      </form>
+    </section>
+
+    <section id="tab-config" role="tabpanel" hidden>
+      <p class="muted">Editing <code id="config-path"></code>. Quests, Information, the word filter and events reload
+        within about 10 seconds of saving; listener addresses and limits apply after Restart (tray menu).</p>
+      <p class="note">EXP, drop and rare rates are worked out by each GameCube itself, so a server cannot change them
+        without patching the game. They become possible once the server makes drops itself (the planned map and item
+        tracking).</p>
+      <textarea id="config" spellcheck="false" aria-label="Config file"></textarea>
+      <div class="toolbar">
+        <button id="validate" type="button" class="ghost">Check</button>
+        <button id="save" type="button">Save</button>
+        <button id="revert" type="button" class="ghost">Reload from disk</button>
+        <span id="config-status" role="status"></span>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

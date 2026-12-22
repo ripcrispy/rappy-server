@@ -1,0 +1,46 @@
+Applies to, all adapted from newserv @ e37f12ab1315367595b6bb3be696104679016642:
+- crates/rappy-protocol/src/cipher.rs (PSO V3 cipher, from src/PSOEncryption.cc)
+- crates/rappy-protocol/src/gc_game.rs VARIATION_COUNTS (map variant counts, from src/Map.cc)
+- crates/rappy-protocol/src/gc_char.rs (appearance limits and class flags, from src/PlayerSubordinates.hh and src/StaticGameData.cc)
+- crates/rappy-protocol/src/gc_subcmd.rs (subcommand framing rules and rule table, from src/ReceiveSubcommands.cc)
+- crates/rappy-protocol/src/gc_lobby.rs arrows() and SUB_SET_VISIBLE (0x88/0x89 layout and resend rule, from src/CommandFormats.hh, src/SendCommands.cc send_arrow_update, src/ReceiveSubcommands.cc)
+- crates/rappy-protocol/src/gc_card.rs (0x40/0x41/0x81/0xC0/0xC2/0xC3/0xC4/0xC6/0xC7/0xC8/0xD8/0xD9 layouts, choice-search settings offset, blocked-senders, auto-reply and info-board offsets, from src/CommandFormats.hh and src/SendCommands.cc send_card_search_result_t)
+- crates/rappy-protocol/src/gc_quest.rs (0xA2/0xA3/0x44/0x13/0xAA/0xAB/0xAC layouts, menu ids, chunks-in-flight limit and padding rule, from src/CommandFormats.hh, src/Menu.hh, src/SendCommands.*)
+- crates/rappy-server/src/dns.rs (answer layout, from src/DNSServer.cc response_for_query)
+- crates/rappy-server/src/gc.rs keep-alive 0x1D and 60 s idle limit (from src/Client.cc reschedule_ping_and_timeout_timers, system/config.example.json)
+- crates/rappy-server/src/gc.rs ship port (0x02 greeting and copyright, licence from 0x9E, 0x04 refusal codes; from src/SendCommands.cc send_server_init_dc_pc_v3 and src/ReceiveCommands.cc on_9D_9E)
+- crates/rappy-server/src/gc.rs Clear license (menu ids, text and 0x9A flag 4, from src/Menu.hh and src/ReceiveCommands.cc on_10_clear_license_confirmation)
+- crates/rappy-server/src/gc.rs 0xA0/0xA1 handling (from src/ReceiveCommands.cc on_A0_A1, src/SendCommands.cc send_self_leave_notification)
+- crates/rappy-server/src/ship/choice_search.rs (choice-search categories and matching rules, from src/ChoiceSearch.cc and src/ReceiveCommands.cc on_C3)
+- crates/rappy-server/src/ship/quest_play.rs (quest selection, transfer and barrier flow, from src/ReceiveCommands.cc)
+- crates/rappy-protocol/src/gc_trade.rs and crates/rappy-server/src/ship/trade.rs (0xD0-0xD4 trade flow and layouts, from src/CommandFormats.hh, src/ReceiveCommands.cc on_D0/D2/D4_V3_BB, src/SendCommands.cc send_execute_item_trade)
+- crates/rappy-server/src/quest_condition.rs (condition syntax and variables, from src/ExpressionEnvironment.hh and src/Lobby.cc quest_include_condition) and crates/rappy-protocol/src/gc_card.rs challenge_cleared (record offsets, from src/CommandFormats.hh and src/PlayerSubordinates.hh)
+- crates/rappy-protocol/src/cipher.rs V2Cipher (PSO V2 stream cipher, from src/PSOEncryption.cc PSOV2Encryption, including the closed form used in its test) and crates/rappy-protocol/src/gc_quest.rs download_file and 0xA4-0xA7 (from src/Quest.cc encode_download_quest_data and src/CommandFormats.hh)
+- crates/rappy-protocol/src/gc_lobby.rs EVENT_NAMES, change_event and the event bytes in 0x67/0x68/0x64 (from src/StaticGameData.cc lobby_event_to_name, src/SendCommands.cc send_change_event, src/CommandFormats.hh LobbyFlags and S_JoinGameT), and the $event / $allevent commands (from src/ChatCommands.cc)
+- crates/rappy-server/src/ship/admin_view.rs floor names and warp_player's 6x94 layout (from src/StaticGameData.cc floor_defs, src/CommandFormats.hh G_InterLevelWarp_6x94, src/SendCommands.cc send_warp), and crates/rappy-protocol/src/gc_subcmd.rs refusing client 6x94 and reported_floor (from src/ReceiveSubcommands.cc on_warp, on_change_floor_6x1F/6x21)
+- crates/rappy-server/src/items.rs (item tracking: subcommand layouts and rules, client item ID numbering, GC tool stack limits; from src/ReceiveSubcommands.cc item handlers, src/Lobby.cc generate_item_id / on_item_id_generated_externally / assign_inventory_and_bank_item_ids, src/CommandFormats.hh, system/config.example.json ItemStackLimits) and crates/rappy-protocol/src/gc_char.rs inventory_items (PlayerInventoryItem layout)
+- crates/rappy-protocol/src/prs.rs (PRS decompression, written from the format description in src/Compression.cc)
+- crates/rappy-server/src/quests.rs import (quest folder names, menu names and modes from system/config.example.json QuestCategories; GC quest header layout from src/QuestScript.hh PSOQuestHeaderV3; set_episode opcode and DescriptionFlag from src/QuestScript.cc)
+- crates/rappy-server/src/ship.rs relay of private commands to their sender (from src/ReceiveSubcommands.cc forward_subcommand)
+- crates/rappy-protocol/src/gc_game.rs main-menu and information-menu ids and 0x07 item fields (from src/Menu.hh and src/SendCommands.cc send_menu_t)
+
+The MIT License (MIT)
+
+Copyright (c) 2026 Martin Michelsen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

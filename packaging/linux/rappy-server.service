@@ -1,0 +1,41 @@
+# systemd service for rappy-server (installed by install.sh). Everything the server writes lives in
+# /var/lib/rappy-server: its config (the web console's config editor saves it), data/ and content/.
+[Unit]
+Description=Rappy PSO server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rappy
+Group=rappy
+WorkingDirectory=/var/lib/rappy-server
+ExecStart=/usr/local/bin/rappy-server --config /var/lib/rappy-server/rappy.toml run
+Restart=on-failure
+RestartSec=5
+# The server stops cleanly (database closed) on SIGTERM; give it time to.
+TimeoutStopSec=20
+
+# [dns] listens on port 53, which needs this; the other listeners use ports above 1024.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# Hardening: read-only system, writes only to its own directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rappy-server
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

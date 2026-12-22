@@ -1,0 +1,2 @@
+// Windows resources: the program icon (Explorer, taskbar) and the tray icon (loaded by this name).
+rappy-server-icon ICON "rappy-server.ico"

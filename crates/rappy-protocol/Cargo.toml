@@ -1,0 +1,10 @@
+[package]
+name = "rappy-protocol"
+description = "Pure PSO wire codecs and legacy ciphers (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

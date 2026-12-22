@@ -1,0 +1,565 @@
+//! Web admin console (`[admin]`): live log, commands (`console`), players and teams, moderation, config editor.
+//!
+//! Security: its own listener, loopback-only unless the config allows otherwise; one admin password (Argon2id,
+//! `rappy-server admin set-password`; without one nobody gets in); a random session token in an HttpOnly,
+//! SameSite=Strict cookie, valid for 12 h; 5 wrong passwords from an address, then one try per 30 s; every POST must
+//! be JSON and same-origin. The page loads only its own script and style (strict Content-Security-Policy) and
+//! inserts server data as text, never as HTML.
+
+use crate::config::Config;
+use crate::console::{self, Context};
+use crate::http::{self, Request};
+use crate::log_hub::hub;
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{debug, info, warn};
+
+/// The config file travels in a request body.
+const MAX_BODY: usize = 256 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONNECTIONS: usize = 32;
+const SESSION_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+const COOKIE: &str = "rappy_admin";
+const LOGIN_BURST: u32 = 5;
+const LOGIN_WAIT: Duration = Duration::from_secs(30);
+const LOG_PING: Duration = Duration::from_secs(15);
+
+const PAGE: &str = include_str!("../assets/console.html");
+const SCRIPT: &str = include_str!("../assets/console.js");
+const STYLE: &str = include_str!("../assets/console.css");
+const ICON: &[u8] = include_bytes!("../assets/rappy-server.png");
+
+struct Site {
+    ctx: Context,
+    /// Session token -> expiry.
+    sessions: Mutex<HashMap<String, Instant>>,
+    /// Wrong passwords per address: (count, last failure).
+    failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+}
+
+pub async fn serve(listener: TcpListener, ctx: Context) {
+    let site = Arc::new(Site {
+        ctx,
+        sessions: Mutex::default(),
+        failures: Mutex::default(),
+    });
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(x) => x,
+            Err(e) => {
+                warn!(error = %e, "admin console accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            debug!(%peer, "admin console connection limit reached; refusing");
+            continue;
+        };
+        let site = site.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Err(e) = handle(stream, peer, &site).await {
+                debug!(%peer, error = %e, "admin console connection ended");
+            }
+        });
+    }
+}
+
+async fn handle(mut stream: TcpStream, peer: SocketAddr, site: &Site) -> std::io::Result<()> {
+    let read =
+        tokio::time::timeout(REQUEST_TIMEOUT, http::read_request(&mut stream, MAX_BODY)).await;
+    let Ok(read) = read else { return Ok(()) };
+    let response = match read? {
+        Err(status) => json_response(status, &json!({ "error": http::reason(status) }), ""),
+        Ok(req) if req.method == "GET" && req.path == "/api/log" && site.authed(&req) => {
+            return stream_log(stream).await;
+        }
+        Ok(req) => route(req, peer.ip(), site).await,
+    };
+    stream.write_all(&response).await?;
+    stream.shutdown().await
+}
+
+fn json_response(status: u16, body: &serde_json::Value, extra: &str) -> Vec<u8> {
+    http::response(
+        status,
+        "application/json",
+        extra,
+        body.to_string().as_bytes(),
+    )
+}
+
+fn error(status: u16, message: &str) -> Vec<u8> {
+    json_response(status, &json!({ "error": message }), "")
+}
+
+impl Site {
+    fn authed(&self, req: &Request) -> bool {
+        let Some(token) = cookie(req) else {
+            return false;
+        };
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        sessions.retain(|_, expiry| *expiry > now);
+        sessions.contains_key(token)
+    }
+}
+
+/// The session token from the Cookie header.
+fn cookie(req: &Request) -> Option<&str> {
+    req.header("cookie")?
+        .split(';')
+        .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// A POST is only taken from this site: JSON (a cross-site form cannot send it without the browser asking first)
+/// and, when the browser says where it comes from, from this host.
+fn same_origin_json(req: &Request) -> bool {
+    let json = req
+        .header("content-type")
+        .is_some_and(|t| t.starts_with("application/json"));
+    let origin_ok = match (req.header("origin"), req.header("host")) {
+        (None, _) => true,
+        (Some(origin), Some(host)) => {
+            origin == format!("http://{host}") || origin == format!("https://{host}")
+        }
+        (Some(_), None) => false,
+    };
+    json && origin_ok
+}
+
+async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
+    let page_policy = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
+                       connect-src 'self'; img-src 'self'; form-action 'none'; frame-ancestors 'none'; \
+                       base-uri 'none'\r\n";
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/") => {
+            return http::response(
+                200,
+                "text/html; charset=utf-8",
+                page_policy,
+                PAGE.as_bytes(),
+            );
+        }
+        ("GET", "/console.js") => {
+            return http::response(200, "text/javascript; charset=utf-8", "", SCRIPT.as_bytes());
+        }
+        ("GET", "/console.css") => {
+            return http::response(200, "text/css; charset=utf-8", "", STYLE.as_bytes());
+        }
+        ("GET", "/icon.png") => return http::response(200, "image/png", "", ICON),
+        _ => {}
+    }
+    if req.method == "POST" && !same_origin_json(&req) {
+        return error(403, "requests must be JSON from this page");
+    }
+    if (req.method.as_str(), req.path.as_str()) == ("POST", "/api/login") {
+        return login(&req, ip, site).await;
+    }
+    if !req.path.starts_with("/api/") {
+        return error(404, "not found");
+    }
+    if !site.authed(&req) {
+        return error(401, "log in first");
+    }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/session") => {
+            let name = site
+                .ctx
+                .ship
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .admin_snapshot()
+                .server;
+            json_response(200, &json!({ "server": name }), "")
+        }
+        ("POST", "/api/logout") => {
+            if let Some(token) = cookie(&req) {
+                site.sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(token);
+            }
+            json_response(
+                200,
+                &json!({}),
+                &format!("Set-Cookie: {COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n"),
+            )
+        }
+        ("GET", "/api/commands") => {
+            let commands: Vec<_> = console::COMMANDS
+                .iter()
+                .map(|&(group, usage, about)| json!({ "group": group, "usage": usage, "about": about }))
+                .collect();
+            json_response(
+                200,
+                &json!({ "commands": commands, "events": rappy_protocol::gc_lobby::EVENT_NAMES }),
+                "",
+            )
+        }
+        ("GET", path) if path.starts_with("/api/inventory/") => {
+            let gc = path.trim_start_matches("/api/inventory/").parse::<u32>();
+            let Ok(gc) = gc else {
+                return error(400, "expected /api/inventory/<guild card>");
+            };
+            match site
+                .ctx
+                .ship
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .player_inventory(gc)
+            {
+                Ok(items) => json_response(200, &json!({ "items": items }), ""),
+                Err(e) => json_response(200, &json!({ "items": [], "note": e }), ""),
+            }
+        }
+        ("GET", "/api/state") => {
+            let snapshot = site
+                .ctx
+                .ship
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .admin_snapshot();
+            json_response(200, &serde_json::to_value(snapshot).unwrap_or_default(), "")
+        }
+        ("POST", "/api/command") => {
+            #[derive(Deserialize)]
+            struct Command {
+                line: String,
+            }
+            match serde_json::from_slice::<Command>(&req.body) {
+                Ok(c) => json_response(
+                    200,
+                    &json!({ "output": console::run(&site.ctx, &c.line).await }),
+                    "",
+                ),
+                Err(_) => error(400, "expected {\"line\": \"...\"}"),
+            }
+        }
+        ("GET", "/api/config") => match std::fs::read_to_string(&site.ctx.config_path) {
+            Ok(text) => json_response(
+                200,
+                &json!({ "path": site.ctx.config_path.display().to_string(), "text": text }),
+                "",
+            ),
+            Err(e) => error(500, &format!("cannot read the config: {e}")),
+        },
+        ("POST", "/api/config") => save_config(&req, site),
+        _ => error(404, "not found"),
+    }
+}
+
+async fn login(req: &Request, ip: IpAddr, site: &Site) -> Vec<u8> {
+    #[derive(Deserialize)]
+    struct Login {
+        password: String,
+    }
+    let Ok(login) = serde_json::from_slice::<Login>(&req.body) else {
+        return error(400, "expected {\"password\": \"...\"}");
+    };
+    {
+        let failures = site.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(count, last)) = failures.get(&ip)
+            && count >= LOGIN_BURST
+            && last.elapsed() < LOGIN_WAIT
+        {
+            return error(429, "too many wrong passwords; wait 30 seconds");
+        }
+    }
+    let db = site.ctx.db.clone();
+    let checked =
+        tokio::task::spawn_blocking(move || crate::admin_auth::verify(&db, &login.password)).await;
+    match checked {
+        Ok(Ok(Some(true))) => {
+            site.failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ip);
+            let mut bytes = [0u8; 32];
+            if getrandom::fill(&mut bytes).is_err() {
+                return error(500, "no randomness for a session");
+            }
+            let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            site.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(token.clone(), Instant::now() + SESSION_LIFETIME);
+            info!(%ip, "admin console login");
+            json_response(
+                200,
+                &json!({}),
+                &format!(
+                    "Set-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}\r\n",
+                    SESSION_LIFETIME.as_secs()
+                ),
+            )
+        }
+        Ok(Ok(Some(false))) => {
+            let mut failures = site.failures.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = failures.entry(ip).or_insert((0, Instant::now()));
+            *entry = (entry.0 + 1, Instant::now());
+            warn!(%ip, "admin console: wrong password");
+            error(401, "wrong password")
+        }
+        Ok(Ok(None)) => error(
+            503,
+            "no admin password is set: run `rappy-server admin set-password` (or `rs admin set-password` in the tray's admin prompt)",
+        ),
+        Ok(Err(e)) => error(500, &format!("database error: {e}")),
+        Err(e) => error(500, &format!("failed: {e}")),
+    }
+}
+
+/// Check a new config and, if asked, save it (the old one kept as `.bak`). The running server picks it up through
+/// `reload` within seconds.
+fn save_config(req: &Request, site: &Site) -> Vec<u8> {
+    #[derive(Deserialize)]
+    struct Edit {
+        text: String,
+        save: bool,
+    }
+    let Ok(edit) = serde_json::from_slice::<Edit>(&req.body) else {
+        return error(400, "expected {\"text\": \"...\", \"save\": true|false}");
+    };
+    if let Err(e) = Config::parse(&edit.text) {
+        return json_response(200, &json!({ "ok": false, "error": e.to_string() }), "");
+    }
+    if !edit.save {
+        return json_response(200, &json!({ "ok": true, "saved": false }), "");
+    }
+    let path = &site.ctx.config_path;
+    let staged = path.with_extension("toml.new");
+    let saved = std::fs::write(&staged, &edit.text)
+        .and_then(
+            |()| match std::fs::copy(path, path.with_extension("toml.bak")) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            },
+        )
+        .and_then(|()| std::fs::rename(&staged, path));
+    match saved {
+        Ok(()) => {
+            info!(path = %path.display(), "config saved from the admin console");
+            json_response(200, &json!({ "ok": true, "saved": true }), "")
+        }
+        Err(e) => json_response(
+            200,
+            &json!({ "ok": false, "error": format!("not saved: {e}") }),
+            "",
+        ),
+    }
+}
+
+/// The live log as Server-Sent Events: recent lines first, then new ones as they are written.
+async fn stream_log(mut stream: TcpStream) -> std::io::Result<()> {
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\
+              X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+    let mut rx = hub().subscribe();
+    for line in hub().recent() {
+        stream
+            .write_all(format!("data: {line}\n\n").as_bytes())
+            .await?;
+    }
+    let mut ping = tokio::time::interval(LOG_PING);
+    loop {
+        tokio::select! {
+            r = rx.recv() => match r {
+                Ok(line) => stream.write_all(format!("data: {line}\n\n").as_bytes()).await?,
+                Err(RecvError::Lagged(n)) => stream.write_all(format!("data: [{n} lines skipped]\n\n").as_bytes()).await?,
+                Err(RecvError::Closed) => return Ok(()),
+            },
+            _ = ping.tick() => stream.write_all(b": ping\n\n").await?,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    async fn request(addr: SocketAddr, raw: String) -> (u16, String, String) {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(raw.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let status = out[9..12].parse().unwrap();
+        let (head, body) = out.split_once("\r\n\r\n").unwrap();
+        (status, head.to_string(), body.to_string())
+    }
+
+    fn post(path: &str, body: &str, cookie: &str, origin: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n\
+             Cookie: {cookie}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn get(path: &str, cookie: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookie}\r\n\r\n")
+    }
+
+    #[tokio::test]
+    async fn login_sessions_and_the_api() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("rappy.sqlite3")).unwrap();
+        let config_path = dir.path().join("rappy.toml");
+        std::fs::write(&config_path, "[server]\nname = \"Rappy\"\n").unwrap();
+        let ctx = Context {
+            db: Arc::new(Mutex::new(conn)),
+            ship: Arc::new(Mutex::new(crate::ship::Ship::default())),
+            config_path: config_path.clone(),
+            data_dir: dir.path().to_path_buf(),
+        };
+        let db = ctx.db.clone();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(serve(l, ctx));
+        let origin = "http://127.0.0.1";
+
+        let (status, head, page) = request(addr, get("/", "")).await;
+        assert!(status == 200 && head.contains("script-src 'self'") && page.contains("console.js"));
+        assert_eq!(
+            request(addr, get("/api/state", "")).await.0,
+            401,
+            "no session"
+        );
+        let (status, _, body) =
+            request(addr, post("/api/login", r#"{"password":"x"}"#, "", origin)).await;
+        assert!(
+            status == 503 && body.contains("set-password"),
+            "no password set yet"
+        );
+
+        crate::admin_auth::set_password(&db.lock().unwrap(), "correct horse battery").unwrap();
+        assert_eq!(
+            request(
+                addr,
+                post("/api/login", r#"{"password":"wrong one!!"}"#, "", origin)
+            )
+            .await
+            .0,
+            401
+        );
+        let evil = request(
+            addr,
+            post(
+                "/api/login",
+                r#"{"password":"correct horse battery"}"#,
+                "",
+                "http://evil.test",
+            ),
+        )
+        .await;
+        assert_eq!(evil.0, 403, "another site's request");
+        let (status, head, _) = request(
+            addr,
+            post(
+                "/api/login",
+                r#"{"password":"correct horse battery"}"#,
+                "",
+                origin,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let cookie = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Set-Cookie: "))
+            .and_then(|c| c.split(';').next())
+            .unwrap()
+            .to_string();
+        assert!(head.contains("HttpOnly; SameSite=Strict"));
+
+        let (_, _, commands) = request(addr, get("/api/commands", &cookie)).await;
+        assert!(
+            commands.contains("warp <who> [floor]") && commands.contains("xmas"),
+            "{commands}"
+        );
+        let (_, _, inv) = request(addr, get("/api/inventory/7", &cookie)).await;
+        assert!(
+            inv.contains("not in one"),
+            "a player who is not in a team: {inv}"
+        );
+        let (status, _, state) = request(addr, get("/api/state", &cookie)).await;
+        assert!(status == 200 && state.contains("\"players\":[]"), "{state}");
+        let (_, _, out) = request(
+            addr,
+            post(
+                "/api/command",
+                r#"{"line":"account add bob"}"#,
+                &cookie,
+                origin,
+            ),
+        )
+        .await;
+        assert!(out.contains("account bob created"), "{out}");
+        let (_, _, cfg) = request(addr, get("/api/config", &cookie)).await;
+        assert!(cfg.contains("[server]"));
+        let bad = r#"{"text":"[server]\nnome = 1\n","save":true}"#;
+        let (_, _, out) = request(addr, post("/api/config", bad, &cookie, origin)).await;
+        assert!(out.contains("\"ok\":false"), "{out}");
+        assert!(
+            std::fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("name = \"Rappy\""),
+            "bad config not saved"
+        );
+        let good = r#"{"text":"[server]\nname = \"Rappy 2\"\n","save":true}"#;
+        let (_, _, out) = request(addr, post("/api/config", good, &cookie, origin)).await;
+        assert!(out.contains("\"saved\":true"), "{out}");
+        assert!(
+            std::fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("Rappy 2")
+        );
+        assert!(
+            dir.path().join("rappy.toml.bak").is_file(),
+            "old config kept"
+        );
+
+        request(addr, post("/api/logout", "{}", &cookie, origin)).await;
+        assert_eq!(
+            request(addr, get("/api/state", &cookie)).await.0,
+            401,
+            "logged out"
+        );
+        for _ in 0..LOGIN_BURST {
+            request(
+                addr,
+                post("/api/login", r#"{"password":"wrong one!!"}"#, "", origin),
+            )
+            .await;
+        }
+        assert_eq!(
+            request(
+                addr,
+                post(
+                    "/api/login",
+                    r#"{"password":"correct horse battery"}"#,
+                    "",
+                    origin
+                )
+            )
+            .await
+            .0,
+            429,
+            "locked out for a while after five wrong passwords"
+        );
+    }
+}
