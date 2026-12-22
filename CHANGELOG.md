@@ -2,8 +2,9 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
-## Unreleased
+## 0.3.1
 
+- The Linux package runs on Ubuntu 22.04 and Debian 12 again (0.3.0 needed a newer system).
 - The example config explains every setting, with its values, default and examples.
 - The Items page of the admin console has a tidier layout.
 - Credits for newserv, Sylverant and pso-decomp in the README.

@@ -16,6 +16,8 @@ for f in *.zip; do unzip -q "$f" -d "$stage"; done
 for f in *.tar.gz; do tar -xzf "$f" -C "$stage"; done
 
 glibc=$(objdump -T "$stage"/*/rappy-server | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1 | cut -d_ -f2)
+# Ubuntu 22.04 has 2.35 and Debian 12 has 2.36: a newer one here would shut them out.
+[ "$(printf '%s\n' "$glibc" 2.35 | sort -V | tail -n 1)" = 2.35 ] || { echo "the Linux program needs glibc $glibc, above 2.35" >&2; exit 1; }
 
 cat <<EOF
 ## What is new

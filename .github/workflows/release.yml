@@ -14,7 +14,8 @@ jobs:
         include:
           - os: windows-latest
             script: ./packaging/windows/package.ps1
-          - os: ubuntu-latest
+          # The oldest one offered: the program runs on this glibc or newer (release_notes.sh checks it).
+          - os: ubuntu-22.04
             script: sh packaging/linux/package.sh
     runs-on: ${{ matrix.os }}
     steps:

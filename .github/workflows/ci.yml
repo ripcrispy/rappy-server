@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-22.04] # as in release.yml
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
