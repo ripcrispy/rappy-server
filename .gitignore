@@ -69,7 +69,9 @@
 ADMIN_PASSWORD.txt
 TEST_LICENCE.txt
 
-.claude/settings.local.json
+# Local tools (design skill): not part of the project
+/.claude/
+/.impeccable/
 .vscode/
 .idea/
 *.swp

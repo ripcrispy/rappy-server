@@ -19,8 +19,9 @@
 - **Online play**: login, lobbies, chat, teams, guild cards, mail, trading and symbol chat
 - **Quests**: online, battle, challenge and download quests, imported from newserv-style folders
 - **Lobby events**: scheduled by date, or forced from the config
-- **Public site**: who's online, player profiles, Challenge rankings, how to connect, and registration
-- **Admin console**: live log, commands, moderation, accounts, item tracking and a config editor
+- **Public site**: news, who's online, quests and items with guides, player profiles, Challenge rankings and registration
+- **Admin console**: dashboard, news, live log, moderation, accounts, item tracking and a config editor
+- **Automatic backups**: every day, keeping the newest seven
 - **Fair play**: items, Meseta, enemies and boxes are followed to spot cheating
 - **Server drops**: optional, with drop and rare rates you choose
 - **Moderation**: bans, IP bans, mutes, kicks, roles and an audit log
@@ -83,6 +84,12 @@ packaging/   Windows and Linux release scripts, Linux service
 ## License
 
 [MIT](LICENSE). Bundled third-party notices are in [LICENSES/](LICENSES/).
+
+## Credits
+
+Quests, items and maps link to guides on the [Ephinea PSO Wiki](https://wiki.pioneer2.net/) and the
+[Phantasy Star Wiki](https://phantasystar.fandom.com/). Thanks to everyone who writes them. This project is not
+connected to either site.
 
 ## Legal
 

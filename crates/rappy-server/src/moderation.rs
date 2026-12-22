@@ -362,13 +362,46 @@ fn describe_until(until: i64) -> String {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AuditEvent {
     pub at: i64,
     pub actor: String,
     pub action: String,
     pub target: String,
     pub detail: String,
+}
+
+/// An account that is banned, muted or suspended now.
+#[derive(Debug, serde::Serialize)]
+pub struct Restricted {
+    pub id: u32,
+    pub username: String,
+    pub suspended: bool,
+    pub banned_until: Option<i64>,
+    pub ban_reason: Option<String>,
+    pub muted_until: Option<i64>,
+}
+
+pub fn restricted(conn: &Connection) -> rusqlite::Result<Vec<Restricted>> {
+    conn.prepare(
+        "SELECT id, username, suspended, banned, CASE WHEN banned IS NOT NULL THEN ban_reason END, muted
+         FROM (SELECT id, username, ban_reason, status != 'active' AS suspended,
+                      CASE WHEN banned_until > unixepoch() THEN banned_until END AS banned,
+                      CASE WHEN muted_until > unixepoch() THEN muted_until END AS muted
+               FROM accounts)
+         WHERE suspended OR banned IS NOT NULL OR muted IS NOT NULL ORDER BY username",
+    )?
+    .query_map([], |r| {
+        Ok(Restricted {
+            id: r.get(0)?,
+            username: r.get(1)?,
+            suspended: r.get(2)?,
+            banned_until: r.get(3)?,
+            ban_reason: r.get(4)?,
+            muted_until: r.get(5)?,
+        })
+    })?
+    .collect()
 }
 
 /// Most recent audit events first.

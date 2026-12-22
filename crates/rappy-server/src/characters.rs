@@ -3,6 +3,7 @@
 //! Save-only: a GC Plus client cannot be sent a character back without client-side code execution (newserv README,
 //! "Server-side saves"), so this is a record for operators, not a restore mechanism.
 
+use rappy_protocol::gc_lobby::CharData;
 use rusqlite::{Connection, params};
 
 /// Bytes kept from a 0x61/0x98 payload: inventory + display data (0x41C) + challenge/battle records (0x11C).
@@ -94,6 +95,8 @@ pub const SECTION_IDS: [&str; 10] = [
 pub struct Summary {
     /// Row id: names a character on the public site without giving away a guild card or serial.
     pub id: i64,
+    /// Also the player's guild card number.
+    pub account_id: i64,
     pub serial: u32,
     /// Name for display: the `\tE`/`\tJ` language marker removed, other bytes shown lossily.
     pub name: String,
@@ -136,14 +139,19 @@ pub fn list_for_account(conn: &Connection, username: &str) -> rusqlite::Result<V
 /// Accounts whose characters visitors may see.
 const PUBLIC: &str = "WHERE a.status = 'active' AND coalesce(a.banned_until, 0) <= unixepoch()";
 
-/// The highest-level characters, for the public site.
+/// The highest-level characters, for the public site; those that are `online` come before the others.
 ///
 /// shortcut: reads every character to sort by level (it is inside the stored data); give it a column when there are
 /// many thousands.
-pub fn top(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<Summary>> {
+pub fn top(
+    conn: &Connection,
+    limit: usize,
+    online: impl Fn(&Summary) -> bool,
+) -> rusqlite::Result<Vec<Summary>> {
     let mut all = select(conn, PUBLIC, [])?;
     all.sort_by_key(|c| {
         (
+            !online(c),
             std::cmp::Reverse(c.level),
             std::cmp::Reverse(c.play_seconds),
         )
@@ -152,9 +160,18 @@ pub fn top(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<Summary>> {
     Ok(all)
 }
 
-/// One character, for the public site.
-pub fn public(conn: &Connection, id: i64) -> rusqlite::Result<Option<Summary>> {
-    Ok(select(conn, &format!("{PUBLIC} AND c.id = ?1"), [id])?.pop())
+/// One character, for the public site, and its data (None if the stored data is too short).
+pub fn public(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<(Summary, Option<Box<CharData>>)>> {
+    let Some(c) = select(conn, &format!("{PUBLIC} AND c.id = ?1"), [id])?.pop() else {
+        return Ok(None);
+    };
+    let sql = "SELECT data FROM gc_characters WHERE id = ?1";
+    let data: Vec<u8> = conn.query_row(sql, [id], |r| r.get(0))?;
+    let data = data.first_chunk().copied().map(Box::new);
+    Ok(Some((c, data)))
 }
 
 /// Count time online for a character (name as sent, see `save_gc_character`).
@@ -177,7 +194,7 @@ fn select(
     params: impl rusqlite::Params,
 ) -> rusqlite::Result<Vec<Summary>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT c.id, c.serial, c.data, c.first_seen, c.updated_at, c.play_seconds FROM gc_characters c
+        "SELECT c.id, c.serial, c.data, c.first_seen, c.updated_at, c.play_seconds, a.id FROM gc_characters c
          JOIN gc_licenses l ON l.serial = c.serial JOIN accounts a ON a.id = l.account_id {tail}"
     ))?;
     let rows = stmt.query_map(params, |r| {
@@ -189,6 +206,7 @@ fn select(
         };
         Ok(Summary {
             id: r.get(0)?,
+            account_id: r.get(6)?,
             serial: r.get(1)?,
             name: display_name(data.get(NAME_AT..NAME_AT + 16).unwrap_or_default()),
             class: named(&CLASS_NAMES, CLASS_AT),
@@ -311,7 +329,9 @@ mod tests {
         );
         assert_eq!(alice.challenge, [(52, 754)]);
         add_play_time(&conn, 0x0A1B_2C3D, b"\tEALICE", 90).unwrap();
-        let top = top(&conn, 1).unwrap();
+        let zoe = top(&conn, 1, |c| c.name == "ZOE").unwrap();
+        assert_eq!(zoe[0].name, "ZOE", "online first");
+        let top = top(&conn, 1, |_| false).unwrap();
         assert_eq!((top[0].name.as_str(), top[0].play_seconds), ("ALICE", 90));
         assert!(public(&conn, top[0].id).unwrap().is_some());
         crate::identity::set_account_status(&conn, "alice", "suspended").unwrap();

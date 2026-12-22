@@ -3,8 +3,8 @@
 # against the directory containing this file. Unknown keys are rejected.
 
 [server]
-# Shown to operators; not yet sent to clients.
-name = "Rappy"
+# Shown on the website, in the console and in the game (its menus have room for 16 characters).
+name = "rappy-server"
 
 [paths]
 # Database, backups and secrets live here. Override with --data-dir.
@@ -99,6 +99,12 @@ filter = "info"
 # server = true
 # drop_rate = 1.0   # times the usual chance that something drops
 # rare_rate = 1.0   # times the usual chance of each rare
+
+# Automatic backups of the database (accounts, characters, bans, news) into <data_dir>/backups, on by default.
+# every_hours = 0 turns them off. Only automatic ones are deleted when there are more than `keep`.
+# [backups]
+# every_hours = 24
+# keep = 7
 
 # Web admin console: live log, commands, players and teams (map, quest), kick/ban/mute/unstick, config editor. Set
 # its password first: `rappy-server admin set-password` (reads it from stdin). Plain HTTP, so it may only listen on

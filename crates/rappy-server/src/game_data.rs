@@ -136,7 +136,7 @@ fn item_code(code: &str) -> Option<[u8; 3]> {
 }
 
 /// A JSON object from `<content_dir>/tables/`; None if it has not been imported.
-fn table(content_dir: &Path, file: &str) -> Result<Option<serde_json::Value>, String> {
+pub(crate) fn table(content_dir: &Path, file: &str) -> Result<Option<serde_json::Value>, String> {
     let path = content_dir.join("tables").join(file);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -204,6 +204,33 @@ impl ItemNames {
             (4, _) => ("meseta", "Meseta"),
             _ => ("tool", "Tool"),
         }
+    }
+
+    /// Every named item by type, each name once, for the public item list: (icon, type, names).
+    pub fn by_kind(&self) -> Vec<(&'static str, &'static str, Vec<&str>)> {
+        let mut out: Vec<(&str, &str, Vec<&str>)> = Vec::new();
+        let mut items: Vec<_> = self.names.iter().collect();
+        items.sort();
+        for (code, name) in items {
+            // "????" and "<TECH-DISK>" stand for items without a name.
+            if name.starts_with(['?', '<']) {
+                continue;
+            }
+            let mut item = [0; 0x14];
+            item[..3].copy_from_slice(code);
+            let (icon, kind) = self.kind(&item);
+            let at = match out.iter().position(|(_, k, _)| *k == kind) {
+                Some(i) => i,
+                None => {
+                    out.push((icon, kind, Vec::new()));
+                    out.len() - 1
+                }
+            };
+            if !out[at].2.contains(&name.as_str()) {
+                out[at].2.push(name);
+            }
+        }
+        out
     }
 
     /// The name of an item, from its first three bytes; Meseta by its type.

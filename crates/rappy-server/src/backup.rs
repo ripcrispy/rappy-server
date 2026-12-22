@@ -9,8 +9,11 @@ use crate::{clock, db};
 use rusqlite::Connection;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 pub const BACKUP_DIR: &str = "backups";
+/// File name prefix of automatic backups, the only ones that are deleted when they get old.
+const AUTO: &str = "auto";
 const LOCK_FILE: &str = "rappy.lock";
 
 #[derive(Debug, thiserror::Error)]
@@ -89,9 +92,79 @@ pub fn create(db_path: &Path, out: &Path) -> Result<u64, BackupError> {
 pub struct BackupFile {
     pub path: PathBuf,
     pub bytes: u64,
+    /// When it was written (unix seconds).
+    pub at: i64,
 }
 
-/// Files in `<data_dir>/backups`, oldest first (names sort by time).
+impl BackupFile {
+    pub fn name(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
+    fn automatic(&self) -> bool {
+        self.name().starts_with(&format!("{AUTO}-"))
+    }
+}
+
+/// Make a backup if the newest automatic one is at least `every` old (or there is none), then delete automatic ones
+/// beyond the newest `keep`. Returns the new backup.
+fn automatic_once(
+    data_dir: &Path,
+    every: Duration,
+    keep: usize,
+    now: i64,
+) -> Result<Option<PathBuf>, BackupError> {
+    let last = list(data_dir)?
+        .into_iter()
+        .filter(BackupFile::automatic)
+        .map(|b| b.at)
+        .max();
+    if last.is_some_and(|at| now - at < every.as_secs() as i64) {
+        return Ok(None);
+    }
+    let out = default_path(data_dir, AUTO);
+    create(&data_dir.join("rappy.sqlite3"), &out)?;
+    let mut old: Vec<BackupFile> = list(data_dir)?;
+    old.retain(BackupFile::automatic);
+    old.truncate(old.len().saturating_sub(keep));
+    for b in old {
+        std::fs::remove_file(&b.path)?;
+    }
+    Ok(Some(out))
+}
+
+/// Make automatic backups while the server runs, by the config's `[backups]` (read again at every check, so changes
+/// apply without a restart).
+pub async fn automatic(config_path: PathBuf, data_dir: PathBuf, period: Duration) {
+    let mut ticks = tokio::time::interval(period);
+    loop {
+        ticks.tick().await;
+        // A config that does not load is reported by `reload`.
+        let Ok(cfg) = crate::config::Config::load(&config_path) else {
+            continue;
+        };
+        let (every, keep) = (cfg.backups.every_hours, cfg.backups.keep);
+        if every == 0 {
+            continue;
+        }
+        let dir = data_dir.clone();
+        let every = Duration::from_secs(u64::from(every) * 3600);
+        let done =
+            tokio::task::spawn_blocking(move || automatic_once(&dir, every, keep, clock::now()))
+                .await;
+        match done {
+            Ok(Ok(Some(path))) => {
+                tracing::info!(path = %path.display(), "automatic backup written")
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "automatic backup failed"),
+            Err(e) => tracing::error!(error = %e, "automatic backup failed"),
+        }
+    }
+}
+
+/// Files in `<data_dir>/backups`, oldest first.
 pub fn list(data_dir: &Path) -> Result<Vec<BackupFile>, BackupError> {
     let dir = data_dir.join(BACKUP_DIR);
     if !dir.exists() {
@@ -101,14 +174,19 @@ pub fn list(data_dir: &Path) -> Result<Vec<BackupFile>, BackupError> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         if entry.path().extension().is_some_and(|e| e == "sqlite3") {
-            out.push(BackupFile {
+            let meta = entry.metadata()?;
+            let written = meta.modified()?.duration_since(UNIX_EPOCH);
+            let written = written.unwrap_or_default();
+            let file = BackupFile {
                 path: entry.path(),
-                bytes: entry.metadata()?.len(),
-            });
+                bytes: meta.len(),
+                at: written.as_secs() as i64,
+            };
+            out.push((written, file));
         }
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    out.sort_by_key(|(written, _)| *written);
+    Ok(out.into_iter().map(|(_, file)| file).collect())
 }
 
 /// Replace the server database with `from`. Refuses while the server runs. The current database is backed up first
@@ -212,6 +290,27 @@ mod tests {
             2,
             "two pre-restore backups in backups/"
         );
+    }
+
+    #[test]
+    fn automatic_backups_are_spaced_and_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        add(&data.join("rappy.sqlite3"), "alice");
+        let by_hand = default_path(data, "rappy");
+        create(&data.join("rappy.sqlite3"), &by_hand).unwrap();
+        let hour = Duration::from_secs(3600);
+        let now = clock::now();
+        let run = |now| automatic_once(data, hour, 2, now).unwrap();
+        let first = run(now).expect("none yet");
+        assert_eq!(run(now + 60), None, "too soon");
+        // The files are all written now; only the clock moves on.
+        run(now + 4000).expect("an hour later");
+        assert!(first.exists());
+        run(now + 8000).expect("two hours later");
+        assert!(!first.exists(), "only the newest two are kept");
+        assert!(by_hand.exists(), "backups made by hand stay");
+        assert_eq!(list(data).unwrap().len(), 3);
     }
 
     #[test]

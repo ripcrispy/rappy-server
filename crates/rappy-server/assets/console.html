@@ -3,90 +3,148 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rappy server console</title>
+  <title>rappy-server console</title>
   <link rel="icon" href="/icon.png">
   <link rel="stylesheet" href="/console.css">
   <script src="/console.js" defer></script>
 </head>
 <body>
-  <!-- Item type pictures, our own drawings; used with <use href="#icon-…">. -->
-  <svg width="0" height="0" class="sprite" aria-hidden="true">
-    <symbol id="icon-sword" viewBox="0 0 32 32"><path d="M27 3v6L13 23l-4-4L23 5z"/><path d="M6 17l9 9M10 22l-6 6"/></symbol>
-    <symbol id="icon-gun" viewBox="0 0 32 32"><path d="M3 8h25v7H17l-2 5H11l-2 8H3l3-13H3z"/><path d="M22 8V5M17 15v0"/></symbol>
-    <symbol id="icon-cane" viewBox="0 0 32 32"><path d="M5 28L19 14"/><circle cx="22" cy="10" r="5"/><path d="M22 2v0M30 10v0M28 4v0"/></symbol>
-    <symbol id="icon-armor" viewBox="0 0 32 32"><path d="M10 4l-7 5 3 7 3-1v13h14V15l3 1 3-7-7-5c-1 3-3 4-6 4s-5-1-6-4z"/></symbol>
-    <symbol id="icon-shield" viewBox="0 0 32 32"><path d="M16 3l11 4v8c0 7-4 11-11 14C9 26 5 22 5 15V7z"/><path d="M16 9v14"/></symbol>
-    <symbol id="icon-unit" viewBox="0 0 32 32"><rect x="8" y="8" width="16" height="16" rx="2"/><path d="M12 8V3M20 8V3M12 29v-5M20 29v-5M8 12H3M8 20H3M29 12h-5M29 20h-5"/></symbol>
-    <symbol id="icon-mag" viewBox="0 0 32 32"><circle cx="16" cy="17" r="6"/><path d="M10 14C7 6 4 6 3 7c-1 5 2 10 7 11M22 14c3-8 6-8 7-7 1 5-2 10-7 11M13 23l-2 5M19 23l2 5"/></symbol>
-    <symbol id="icon-disk" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="3"/><path d="M16 8a8 8 0 0 1 8 8"/></symbol>
-    <symbol id="icon-tool" viewBox="0 0 32 32"><path d="M12 3h8M13 3v8L6 24c-1 3 0 5 3 5h14c3 0 4-2 3-5l-7-13V3"/><path d="M9 20h14"/></symbol>
-    <symbol id="icon-meseta" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12"/><path d="M11 21V11l5 6 5-6v10"/></symbol>
-  </svg>
+  <!--icons-->
   <header>
-    <img src="/icon.png" alt="" width="36" height="36">
-    <h1 id="server">Rappy server</h1>
+    <span class="brand"><img src="/icon.png" alt="" width="32" height="32"><span id="server">rappy-server</span></span>
     <span id="summary" class="muted"></span>
-    <button id="logout" class="ghost" hidden>Log out</button>
+    <button id="logout" class="ghost small" type="button" hidden>Log out</button>
   </header>
 
   <main id="login" hidden>
-    <form id="login-form" class="card narrow">
-      <h2>Admin console</h2>
-      <label for="password">Password</label>
-      <input id="password" type="password" autocomplete="current-password" required>
+    <form id="login-form" class="narrow">
+      <h1>Admin console</h1>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" required aria-describedby="login-error">
+        <p id="login-error" class="error" role="alert"></p>
+      </div>
       <button type="submit">Log in</button>
-      <p id="login-error" class="error" role="alert"></p>
     </form>
   </main>
 
   <main id="app" hidden>
-    <nav role="tablist">
-      <button role="tab" data-tab="players" aria-selected="true">Players &amp; teams</button>
-      <button role="tab" data-tab="items" aria-selected="false">Items</button>
-      <button role="tab" data-tab="accounts" aria-selected="false">Accounts</button>
-      <button role="tab" data-tab="console" aria-selected="false">Console</button>
-      <button role="tab" data-tab="config" aria-selected="false">Config</button>
-    </nav>
+    <div role="tablist" aria-label="Console" aria-orientation="vertical">
+      <button role="tab" id="open-dashboard" data-tab="dashboard" aria-controls="tab-dashboard">Dashboard</button>
+      <button role="tab" id="open-players" data-tab="players" aria-controls="tab-players">Players &amp; teams</button>
+      <button role="tab" id="open-items" data-tab="items" aria-controls="tab-items">Items</button>
+      <button role="tab" id="open-accounts" data-tab="accounts" aria-controls="tab-accounts">Accounts</button>
+      <button role="tab" id="open-moderation" data-tab="moderation" aria-controls="tab-moderation">Moderation</button>
+      <button role="tab" id="open-console" data-tab="console" aria-controls="tab-console">Console</button>
+      <button role="tab" id="open-config" data-tab="config" aria-controls="tab-config">Config</button>
+    </div>
 
-    <section id="tab-players" role="tabpanel">
-      <h2>Players online</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Player</th><th>Character</th><th>Where</th><th>Map</th><th>Quest</th><th>Address</th><th>Actions</th></tr></thead>
-          <tbody id="players"></tbody>
-        </table>
+    <section id="tab-dashboard" role="tabpanel" aria-labelledby="open-dashboard">
+      <h1>Dashboard</h1>
+      <dl id="tiles" class="panel facts"></dl>
+      <div class="split">
+        <div>
+          <section class="panel">
+            <h2>Needs attention</h2>
+            <ul id="problems" class="rows"></ul>
+            <p id="no-problems" class="muted">Nothing. The config and content loaded without problems.</p>
+          </section>
+          <section class="panel">
+            <h2>Latest warnings in the log</h2>
+            <ul id="log-problems" class="rows"></ul>
+            <p id="no-log-problems" class="muted">None since the server started.</p>
+          </section>
+          <section class="panel">
+            <h2>Backups</h2>
+            <p id="backup-plan" class="muted"></p>
+            <div class="toolbar"><button id="backup-now" class="ghost" type="button">Back up now</button></div>
+            <div class="table-wrap short"><table>
+              <thead><tr><th>Written</th><th>File</th><th>Size</th></tr></thead>
+              <tbody id="backups"></tbody>
+            </table></div>
+            <p class="gc">To go back to one, stop the server and run
+              <code>backup restore --from &lt;file&gt; --yes</code>.</p>
+          </section>
+        </div>
+        <div>
+          <section class="panel">
+            <h2>News on the public site</h2>
+            <form id="news-form">
+              <textarea id="news-text" rows="4" maxlength="2000" required placeholder="Write a post for your players"
+                aria-label="News post"></textarea>
+              <button type="submit">Publish</button>
+            </form>
+            <ul id="news" class="rows"></ul>
+          </section>
+        </div>
       </div>
-      <p id="no-players" class="muted">Nobody is online.</p>
-      <h2>Teams</h2>
-      <div id="teams" class="cards"></div>
-      <p id="no-teams" class="muted">No teams right now.</p>
-      <h2>Lobbies</h2>
-      <div id="lobbies" class="chips"></div>
     </section>
 
-    <section id="tab-items" role="tabpanel" hidden>
+    <section id="tab-players" role="tabpanel" aria-labelledby="open-players" hidden>
+      <h1>Players &amp; teams</h1>
+      <section class="panel">
+        <div class="table-wrap">
+          <table class="stack">
+            <thead><tr><th>Player</th><th>Character</th><th>Where</th><th>Map</th><th>Quest</th><th>Address</th><th>Actions</th></tr></thead>
+            <tbody id="players"></tbody>
+          </table>
+        </div>
+        <p id="no-players" class="muted">Nobody is online.</p>
+      </section>
+      <section class="boxes">
+        <h2>Teams</h2>
+        <div id="teams" class="cards"></div>
+        <p id="no-teams" class="muted">No teams right now.</p>
+      </section>
+      <section class="panel">
+        <h2>Lobbies</h2>
+        <div id="lobbies" class="chips"></div>
+      </section>
+    </section>
+
+    <section id="tab-items" role="tabpanel" aria-labelledby="open-items" hidden>
+      <h1>Items</h1>
       <div class="split items">
         <div>
-          <h2>Inventory</h2>
           <div class="toolbar">
             <select id="item-player" aria-label="Player"></select>
-            <span id="item-count" class="chip" hidden></span>
-            <span id="item-meseta" class="chip" hidden></span>
-            <label><input id="item-raw" type="checkbox"> Show IDs and raw data</label>
           </div>
-          <p id="item-note" class="muted"></p>
-          <ul id="inventory" class="inventory"></ul>
+          <div id="character" hidden>
+            <section class="panel">
+              <h2>Character</h2>
+              <p id="character-kind"></p>
+              <dl id="character-stats" class="facts stats"></dl>
+              <p id="character-note" class="muted"></p>
+            </section>
+            <section class="panel">
+              <h2>Equipped mag</h2>
+              <div id="mag"></div>
+            </section>
+          </div>
+          <section class="panel">
+            <h2>Inventory</h2>
+            <div class="toolbar">
+              <span id="item-count" class="chip" hidden></span>
+              <span id="item-meseta" class="chip" hidden></span>
+              <label><input id="item-raw" type="checkbox"> Show IDs and raw data</label>
+            </div>
+            <p id="item-note" class="muted"></p>
+            <ul id="inventory" class="inventory"></ul>
+          </section>
         </div>
         <div>
-          <h2>Suspicious activity</h2>
-          <p id="item-mode" class="muted"></p>
-          <ul id="warnings" class="warnings"></ul>
-          <p id="no-warnings" class="muted">Nothing suspicious so far.</p>
+          <section class="panel">
+            <h2>Suspicious activity</h2>
+            <p id="item-mode" class="muted"></p>
+            <ul id="warnings" class="rows"></ul>
+            <p id="no-warnings" class="muted">Nothing suspicious so far.</p>
+          </section>
         </div>
       </div>
     </section>
 
-    <section id="tab-accounts" role="tabpanel" hidden>
+    <section id="tab-accounts" role="tabpanel" aria-labelledby="open-accounts" hidden>
+      <h1>Accounts</h1>
       <form id="account-form" class="toolbar">
         <input id="account-query" type="search" placeholder="Account, character, serial number or guild card"
           aria-label="Search accounts">
@@ -94,20 +152,52 @@
       </form>
       <p id="account-note" class="muted" role="status"></p>
       <div id="accounts" class="cards wide"></div>
-      <dialog id="key-dialog" class="card">
-        <h2>New access key</h2>
+      <dialog id="key-dialog" aria-labelledby="key-title">
+        <h2 id="key-title">New access key</h2>
         <p id="key-for"></p>
         <pre id="key-value" class="code"></pre>
         <p class="note">Write it down now: it is stored only as a hash and cannot be shown again. The old key no longer
           works.</p>
-        <button id="key-close" type="button">Done</button>
+        <div class="actions"><button id="key-close" type="button">Done</button></div>
       </dialog>
     </section>
 
-    <section id="tab-console" role="tabpanel" hidden>
+    <section id="tab-moderation" role="tabpanel" aria-labelledby="open-moderation" hidden>
+      <h1>Moderation</h1>
+      <section class="panel">
+        <h2>Banned, muted and suspended accounts</h2>
+        <ul id="restricted" class="rows"></ul>
+        <p id="no-restricted" class="muted">Nobody. Ban or mute from Players &amp; teams or Accounts.</p>
+      </section>
+      <section class="panel">
+        <h2>Banned addresses</h2>
+        <div class="toolbar"><button id="ipban" class="ghost danger" type="button">Ban an address</button></div>
+        <ul id="ip-bans" class="rows"></ul>
+        <p id="no-ip-bans" class="muted">No banned addresses.</p>
+      </section>
+      <section class="panel">
+        <h2>Audit log</h2>
+        <p class="muted">The last 100 actions, by the console, the command line and moderators in the game.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+          <tbody id="audit"></tbody>
+        </table></div>
+      </section>
+    </section>
+
+    <section id="tab-console" role="tabpanel" aria-labelledby="open-console" hidden>
+      <h1>Console</h1>
       <div class="toolbar">
+        <select id="level" aria-label="Log level">
+          <option value="0">Everything</option>
+          <option value="2">Info and above</option>
+          <option value="3">Warnings and errors</option>
+          <option value="4">Errors only</option>
+        </select>
         <input id="filter" type="search" placeholder="Filter the log" aria-label="Filter the log">
         <label><input id="follow" type="checkbox" checked> Follow</label>
+        <button id="pause" class="ghost" type="button" aria-pressed="false">Pause</button>
+        <button id="download" class="ghost" type="button">Download</button>
         <button id="clear" class="ghost" type="button">Clear</button>
       </div>
       <pre id="log" aria-live="polite"></pre>
@@ -122,19 +212,33 @@
       </form>
     </section>
 
-    <section id="tab-config" role="tabpanel" hidden>
+    <section id="tab-config" role="tabpanel" aria-labelledby="open-config" hidden>
+      <h1>Config</h1>
       <p class="muted">Editing <code id="config-path"></code>. Quests, Information, the word filter and events reload
         within about 10 seconds of saving; listener addresses and limits apply after Restart (tray menu).</p>
       <p class="note">Drop and rare rates work with <code>[drops] server = true</code>: the server then makes the drops.
         EXP is still worked out by each GameCube itself.</p>
       <textarea id="config" spellcheck="false" aria-label="Config file"></textarea>
       <div class="toolbar">
-        <button id="validate" type="button" class="ghost">Check</button>
         <button id="save" type="button">Save</button>
+        <button id="validate" type="button" class="ghost">Check</button>
         <button id="revert" type="button" class="ghost">Reload from disk</button>
         <span id="config-status" role="status"></span>
       </div>
     </section>
   </main>
+
+  <p id="notice" role="status" hidden></p>
+  <dialog id="ask" aria-labelledby="ask-title">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <p id="ask-text" class="muted"></p>
+      <div id="ask-fields"></div>
+      <div class="actions">
+        <button type="submit" class="ghost" value="" formnovalidate>Cancel</button>
+        <button id="ask-go" type="submit" value="go"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

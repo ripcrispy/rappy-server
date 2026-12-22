@@ -58,13 +58,36 @@ impl Schedule {
     }
 }
 
+impl Schedule {
+    /// The next event after this date that differs from today's, and its first day; None if nothing changes (or an
+    /// override holds). "No event" is not announced.
+    pub fn next(&self, month: u8, day: u8) -> Option<(u8, MonthDay)> {
+        let today = self.event_on(month, day);
+        let mut at = (month, day);
+        (0..366)
+            .map(|_| {
+                at = match at {
+                    (12, 31) => (1, 1),
+                    (m, d) if d >= DAYS[usize::from(m - 1)] => (m + 1, 1),
+                    (m, d) => (m, d + 1),
+                };
+                (self.event_on(at.0, at.1), at)
+            })
+            .find(|&(event, _)| {
+                event != today && gc_lobby::EVENT_NAMES[usize::from(event)] != "none"
+            })
+    }
+}
+
+/// Days in each month; 29 February exists in some years.
+const DAYS: [u8; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 /// "MM-DD" with a day that exists in some year (29 February allowed).
 fn month_day(text: &str) -> Result<MonthDay, String> {
     let bad = || format!("events: {text:?} is not a month-day like \"12-24\"");
     let (m, d) = text.split_once('-').ok_or_else(bad)?;
     let (m, d): (u8, u8) = (m.parse().map_err(|_| bad())?, d.parse().map_err(|_| bad())?);
-    let days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if !(1..=12).contains(&m) || d == 0 || d > days[usize::from(m - 1)] {
+    if !(1..=12).contains(&m) || d == 0 || d > DAYS[usize::from(m - 1)] {
         return Err(bad());
     }
     Ok((m, d))
@@ -142,6 +165,9 @@ mod tests {
         assert_eq!(s.event_on(1, 7), 7);
         assert_eq!(s.event_on(1, 8), 0, "default");
         assert_eq!(s.event_on(2, 14), 3);
+        assert_eq!(s.next(12, 24), Some((7, (12, 27))));
+        assert_eq!(s.next(12, 31), Some((3, (2, 14))), "after the no-event gap");
+        assert_eq!(s.next(2, 14), Some((1, (12, 1))));
         assert_eq!(schedule("summer", &[]).unwrap().event_on(6, 1), 8);
     }
 
@@ -149,6 +175,7 @@ mod tests {
     fn an_override_wins_over_the_dates() {
         let s = forced("none", &[("xmas", "12-01", "12-26")], Some("hallo")).unwrap();
         assert_eq!((s.event_on(12, 24), s.event_on(6, 1)), (5, 5));
+        assert_eq!(s.next(6, 1), None);
         assert!(forced("none", &[], Some("party")).is_err());
     }
 

@@ -7,6 +7,7 @@
 
 use crate::config::Config;
 use crate::game_data::ItemNames;
+use crate::growth::Growth;
 use crate::loot::DropTables;
 use crate::map::MapFiles;
 use crate::quests::QuestIndex;
@@ -16,10 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// What the content dir provides: quests and, once imported (`game_data`), item names, maps and drop tables.
+/// What the content dir provides: quests and, once imported (`game_data`), item names, level and mag tables, maps and
+/// drop tables.
 pub struct Content {
     pub quests: QuestIndex,
     pub names: ItemNames,
+    pub growth: Option<Growth>,
     pub maps: Option<MapFiles>,
     pub drops: Option<DropTables>,
 }
@@ -29,6 +32,7 @@ impl Content {
         Ok(Self {
             quests: QuestIndex::load(content_dir).map_err(|e| format!("quests: {e}"))?,
             names: ItemNames::load(content_dir).map_err(|e| format!("item names: {e}"))?,
+            growth: Growth::load(content_dir).map_err(|e| format!("level and mag tables: {e}"))?,
             maps: MapFiles::load(content_dir).map_err(|e| format!("maps: {e}"))?,
             drops: DropTables::load(content_dir).map_err(|e| format!("drop tables: {e}"))?,
         })
@@ -41,8 +45,11 @@ pub fn apply(ship: &mut Ship, cfg: &Config, content: Content) {
     ship.word_filter = WordFilter::new(&cfg.chat.filtered_words);
     ship.public_address = cfg.gc_login.as_ref().and_then(|g| g.public_address);
     ship.item_enforce = cfg.items.enforce;
+    ship.content_problems = problems(cfg, &content);
+    ship.reload_problem = None;
     ship.quests = Arc::new(content.quests);
     ship.item_names = Arc::new(content.names);
+    ship.growth = content.growth.map(Arc::new);
     if cfg.drops.server && (content.maps.is_none() || content.drops.is_none()) {
         tracing::warn!(
             "[drops] server = true needs the imported maps and tables (`data import`); the games roll drops"
@@ -55,6 +62,31 @@ pub fn apply(ship: &mut Ship, cfg: &Config, content: Content) {
         .events
         .as_ref()
         .map(|e| crate::events::Schedule::from_config(e).expect("validated with the config"));
+}
+
+/// What is wrong or missing in content that did load, in words for the operator.
+fn problems(cfg: &Config, content: &Content) -> Vec<String> {
+    let mut out = Vec::new();
+    if content.quests.is_empty() {
+        out.push("No quests: add some with `quest import`.".into());
+    }
+    if content.names.is_empty() || content.maps.is_none() || content.drops.is_none() {
+        out.push("Game data is not imported (`data import`): items have no names and drops are not checked.".into());
+        if cfg.drops.server {
+            out.push("[drops] server = true does nothing until the game data is imported.".into());
+        }
+    }
+    let unread = content
+        .quests
+        .iter()
+        .filter(|q| q.map.is_none() && q.mode != crate::quests::Mode::Download)
+        .count();
+    if unread > 0 {
+        out.push(format!(
+            "{unread} quests have a map the server cannot read; their drops are not checked."
+        ));
+    }
+    out
 }
 
 /// The config and its quest index, or why they do not load.
@@ -101,7 +133,12 @@ pub async fn watch(config_path: PathBuf, ship: ShipHandle, period: Duration) {
                     "reloaded quests, information, word filter and events; listener settings apply at the next restart"
                 );
             }
-            Err(e) => tracing::warn!(error = %e, "reload failed; keeping the running settings"),
+            Err(e) => {
+                tracing::warn!(error = %e, "reload failed; keeping the running settings");
+                ship.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reload_problem = Some(e);
+            }
         }
     }
 }
@@ -163,6 +200,7 @@ mod tests {
         std::fs::write(&config, "[server]\nnome = 1\n").unwrap();
         settle().await;
         assert_eq!(count(), 1, "a bad config keeps everything");
+        assert!(ship.lock().unwrap().reload_problem.is_some());
         assert!(ship.lock().unwrap().event_schedule.is_some());
     }
 }

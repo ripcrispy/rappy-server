@@ -78,7 +78,17 @@ See [packaging/linux/LINUX.md](../../packaging/linux/LINUX.md) to install it as 
 
 ## Backups
 
-Backups work while the server runs. Restoring needs it stopped, and saves the current database first.
+The server makes a backup every day by itself and keeps the newest seven. Change that in the config:
+
+```toml
+[backups]
+every_hours = 24            # 0 turns automatic backups off
+keep = 7                    # backups made by hand are never deleted
+```
+
+They are on the same disk as the server, so copy one elsewhere now and then.
+
+You can also make them by hand, from the admin console's Dashboard or here. Backups work while the server runs. Restoring needs it stopped, and saves the current database first.
 
 ```sh
 rappy-server backup create      # data/backups/rappy-<UTC time>.sqlite3

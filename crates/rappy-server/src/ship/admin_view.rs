@@ -3,6 +3,9 @@
 
 use super::{Room, Ship};
 use crate::characters;
+use crate::game_data::ItemNames;
+use crate::growth::{self, Character, Mag};
+use crate::items::Item;
 use rappy_protocol::{gc_game, gc_lobby, header};
 use serde::Serialize;
 
@@ -16,6 +19,11 @@ pub struct Snapshot {
     pub item_warnings: Vec<super::ItemWarning>,
     /// `[items] enforce`: failed checks are blocked, not only logged.
     pub item_enforce: bool,
+    pub quests: usize,
+    /// (drop rate, rare rate) when the server makes the drops; None = the team leader's game does, at its own rates.
+    pub drop_rates: Option<(f64, f64)>,
+    /// The next scheduled lobby event and its first day, "MM-DD".
+    pub next_event: Option<(&'static str, String)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -28,6 +36,8 @@ pub struct PlayerView {
     pub team: Option<u32>,
     /// Floor name in a game (from the player's own 6x1F/6x21; a quest may lay floors out differently).
     pub floor: Option<String>,
+    /// The wiki's article on it (`wiki`).
+    pub floor_wiki: Option<&'static str>,
     pub level: Option<u32>,
     pub class: Option<String>,
     pub section_id: Option<String>,
@@ -61,11 +71,12 @@ pub struct TeamView {
     pub quest: Option<QuestView>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct QuestView {
     pub number: u32,
     pub name: String,
     pub category: String,
+    pub wiki: Option<&'static str>,
     /// Some members are still downloading or loading it.
     pub loading: bool,
 }
@@ -83,6 +94,100 @@ pub struct ItemView {
     /// For a stack of tools.
     pub count: Option<u8>,
     pub hex: String,
+    pub wiki: Option<&'static str>,
+}
+
+/// A player's character and the mag it wears, for the Items tab.
+#[derive(Debug, Serialize)]
+pub struct CharacterView {
+    pub level: u32,
+    /// Name and value, without equipment.
+    pub stats: Vec<(&'static str, u32)>,
+    pub mag: Option<MagView>,
+    /// Level-ups and feeding are followed (the game data is imported).
+    pub live: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MagView {
+    pub name: String,
+    pub wiki: Option<&'static str>,
+    pub level: u16,
+    /// DEF, POW, DEX and MIND in hundredths of a level.
+    pub stats: [(&'static str, u16); 4],
+    pub synchro: u8,
+    pub iq: u8,
+    pub color: &'static str,
+    pub blasts: Vec<&'static str>,
+    /// What it adds to its owner's stats, e.g. "+5 DFP".
+    pub adds: Vec<String>,
+}
+
+impl CharacterView {
+    pub fn new(c: &Character, mag: Option<&Item>, names: &ItemNames, live: bool) -> Self {
+        let stat = |i: usize| u32::from(c.stats[i]);
+        Self {
+            level: c.level + 1,
+            stats: vec![
+                ("HP", c.max_hp()),
+                ("TP", c.max_tp()),
+                ("ATP", stat(growth::ATP)),
+                ("DFP", stat(growth::DFP)),
+                ("MST", stat(growth::MST)),
+                ("ATA", stat(growth::ATA) / 10),
+                ("EVP", stat(growth::EVP)),
+                ("LCK", stat(growth::LCK)),
+            ],
+            mag: mag.map(|i| MagView::new(i, names)),
+            live,
+        }
+    }
+}
+
+impl MagView {
+    fn new(i: &Item, names: &ItemNames) -> Self {
+        let mag = Mag::new(i);
+        let name = names.name(i).unwrap_or("Mag");
+        let [def, pow, dex, mind] = mag.stats;
+        Self {
+            name: name.to_string(),
+            wiki: crate::wiki::item(name),
+            level: mag.level(),
+            stats: [("DEF", def), ("POW", pow), ("DEX", dex), ("MIND", mind)],
+            synchro: mag.synchro,
+            iq: mag.iq,
+            color: growth::MAG_COLORS
+                .get(usize::from(mag.color))
+                .unwrap_or(&"?"),
+            adds: mag
+                .bonus()
+                .into_iter()
+                .filter(|&(_, n)| n > 0)
+                .map(|(stat, n)| match stat {
+                    "ATA" => format!("+{} ATA", f32::from(n) / 10.0),
+                    _ => format!("+{n} {stat}"),
+                })
+                .collect(),
+            blasts: mag.blasts,
+        }
+    }
+}
+
+impl ItemView {
+    pub fn new(i: &Item, names: &ItemNames) -> Self {
+        let (icon, kind) = names.kind(i);
+        let name = names.name(i).unwrap_or(kind);
+        Self {
+            id: format!("{:08X}", crate::items::item_id(i)),
+            name: name.to_string(),
+            wiki: crate::wiki::item(name),
+            icon,
+            kind,
+            detail: item_detail(i),
+            count: (i[0] == 3 && i[5] > 1).then_some(i[5]),
+            hex: i.iter().map(|b| format!("{b:02X}")).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -149,11 +254,7 @@ pub fn floor_name(episode: u8, floor: u32) -> String {
 }
 
 fn text(bytes: &[u8]) -> String {
-    let b = bytes
-        .strip_prefix(b"\tE")
-        .or(bytes.strip_prefix(b"\tJ"))
-        .unwrap_or(bytes);
-    String::from_utf8_lossy(b).into_owned()
+    characters::display_name(bytes)
 }
 
 fn event_name(event: u8) -> &'static str {
@@ -165,7 +266,7 @@ fn event_name(event: u8) -> &'static str {
 
 /// What the item's own bytes add to its name (newserv `ItemData`): a weapon's grind and attributes, armour slots, a
 /// mag's level, a technique disk's level.
-fn item_detail(i: &crate::items::Item) -> String {
+fn item_detail(i: &Item) -> String {
     const ATTRIBUTES: [&str; 5] = ["Native", "A.Beast", "Machine", "Dark", "Hit"];
     let mut parts = Vec::new();
     match (i[0], i[1]) {
@@ -226,8 +327,17 @@ impl Ship {
                     ip: o.ip.to_string(),
                     place,
                     team,
+                    floor_wiki: floor.as_deref().and_then(crate::wiki::area),
                     floor,
-                    level: member.map(|m| characters::level(&m.char_data[..])),
+                    level: match room {
+                        Some(Room::Game(id)) => {
+                            let g = &self.games[&id];
+                            let me = g.slots.members().find(|(_, m)| m.guild_card == gc);
+                            me.and_then(|(cid, _)| g.items.character(cid))
+                                .map(|c| c.level + 1)
+                        }
+                        _ => member.map(|m| characters::level(&m.char_data[..])),
+                    },
                     class: member.map(|m| {
                         let c = characters::class(&m.char_data[..]);
                         characters::CLASS_NAMES
@@ -287,6 +397,7 @@ impl Ship {
                         number: q.number,
                         name: q.name.clone(),
                         category: q.category.clone(),
+                        wiki: crate::wiki::quest(&q.name, q.mode),
                         loading: g.quest.loading.iter().any(|&l| l),
                     }),
                 }
@@ -309,6 +420,14 @@ impl Ship {
             lobbies,
             item_warnings: self.item_log.iter().rev().take(100).cloned().collect(),
             item_enforce: self.item_enforce,
+            quests: self.quests.len(),
+            drop_rates: (self.drops.server && self.drop_tables.is_some() && self.maps.is_some())
+                .then_some((self.drops.drop_rate, self.drops.rare_rate)),
+            next_event: self.event_schedule.as_ref().and_then(|s| {
+                let (_, month, day, ..) = crate::clock::utc(crate::clock::now());
+                let (event, (m, d)) = s.next(month as u8, day as u8)?;
+                Some((event_name(event), format!("{m:02}-{d:02}")))
+            }),
         }
     }
 
@@ -333,6 +452,19 @@ impl Ship {
         ))
     }
 
+    /// The stats of a player in a team, and of the mag it wears.
+    pub fn player_character(&self, guild_card: u32) -> Option<CharacterView> {
+        let Some(Room::Game(id)) = self.find(guild_card) else {
+            return None;
+        };
+        let g = &self.games[&id];
+        let mut members = g.slots.members();
+        let (cid, _) = members.find(|(_, m)| m.guild_card == guild_card)?;
+        let live = g.items.growth.is_some();
+        let (c, mag) = (g.items.character(cid)?, g.items.mag(cid));
+        Some(CharacterView::new(c, mag, &self.item_names, live))
+    }
+
     /// A player's tracked inventory (names from the imported item names, when there).
     pub fn player_inventory(&self, guild_card: u32) -> Result<Vec<ItemView>, String> {
         let Some(Room::Game(id)) = self.find(guild_card) else {
@@ -347,18 +479,7 @@ impl Ship {
         let inv = g.items.inventory(cid).ok_or("no tracked inventory")?;
         Ok(inv
             .iter()
-            .map(|i| {
-                let (icon, kind) = self.item_names.kind(i);
-                ItemView {
-                    id: format!("{:08X}", crate::items::item_id(i)),
-                    name: self.item_names.name(i).unwrap_or(kind).to_string(),
-                    icon,
-                    kind,
-                    detail: item_detail(i),
-                    count: (i[0] == 3 && i[5] > 1).then_some(i[5]),
-                    hex: i.iter().map(|b| format!("{b:02X}")).collect(),
-                }
-            })
+            .map(|i| ItemView::new(i, &self.item_names))
             .collect())
     }
 

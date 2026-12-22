@@ -3056,6 +3056,13 @@ async fn items_are_tracked_and_bad_item_commands_logged_or_blocked() {
         (inv.len(), inv[0].kind, inv[0].id.as_str()),
         (1, "Saber", "00010005")
     );
+    let character = |gc| s.ship.lock().unwrap().player_character(gc);
+    let bob = character(GC_BOB).unwrap();
+    assert_eq!(
+        (bob.level, bob.stats.len(), bob.mag.is_none()),
+        (1, 8, true)
+    );
+    assert!(character(0xDEAD).is_none(), "nobody");
 }
 
 /// 6x5D: `amount` Meseta dropped as item `id` on floor 1.

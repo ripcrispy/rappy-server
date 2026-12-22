@@ -1,8 +1,8 @@
 # Project status
 
-**Current phase:** Phase 3, slice 1 done (game lifecycle). Simulated GameCube Plus clients can log in, use lobbies
-and chat, create games, list and join them (up to 4, with passwords), play (relayed game traffic) and leave back to a
-lobby. **No real client (Rappy, Dolphin, console) has connected yet.**
+**Current phase:** GameCube Ep I & II Plus works end to end and has been played live in Dolphin (one player). The newest
+features have only run against simulated clients: see "Not tried live yet" below. Rappy, Dreamcast and Xbox clients are
+planned.
 
 ## Done
 - 2026-12-20 Phase 0 research baseline (`research/`) and Rappy read-only survey (`integration/`).
@@ -193,8 +193,25 @@ lobby. **No real client (Rappy, Dolphin, console) has connected yet.**
 - 2026-12-22 Web console: Accounts tab (search, suspend, ban, mute, role, replace a lost access key); Items tab redone
   with type icons, item details and a Meseta estimate.
 
+- 2026-12-22 Releases: a version tag builds, tests and publishes the Windows and Linux packages with SHA-256 hashes.
+- 2026-12-22 Public site: Quests and Items pages with search; quests, items and map areas link to fan wiki articles
+  (`wiki.rs`, `tools/wiki_links.py`: 799 links, each article confirmed to exist); news, drop rates and the next event
+  on the Online page.
+- 2026-12-22 Web console: Dashboard (problems, warnings, backups, news) and Moderation tabs; log level filter, pause and
+  download. Automatic backups (`[backups]`, daily by default).
+
+- 2026-12-22 Design pass on both sites: one type and colour system, readable contrast, side navigation and own dialogs in
+  the console, notices after every action, phone layouts, keyboard tabs. `PRODUCT.md` records who the pages are for.
+- 2026-12-22 Web console Items tab: the player's stats (without equipment) and equipped mag, following level-ups,
+  materials, equipping, mag feeding and evolution (`growth.rs`). Mag cells are not followed until the player next joins.
+- 2026-12-22 Public site: a character's page shows its stats, equipped items and mag as last saved (entering a lobby or
+  leaving a team), never the rest of its inventory.
+- 2026-12-22 Both sites: each area sits on its own darker panel (`.panel`), with boxes and fields inside one step lighter.
+- 2026-12-22 Player page: every stat explains itself on hover, focus or tap. Both sites use Michroma, Orbitron and Oxanium, served by the server itself, with their line metrics corrected so text sits in the middle of buttons; sizes and gaps are whole pixels.
+- 2026-12-22 Quests and Items are now two pages of the Hunter's Guide. The Players pages mark who is online and link the quest they are on.
+
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 211/211 (60 protocol, 77 server unit, 2 program, 72 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 223/223 (61 protocol, 88 server unit, 2 program, 72 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main

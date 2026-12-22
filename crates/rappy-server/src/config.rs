@@ -33,6 +33,27 @@ pub struct Config {
     pub items: ItemsConfig,
     #[serde(default)]
     pub drops: DropsConfig,
+    #[serde(default)]
+    pub backups: BackupsConfig,
+}
+
+/// `[backups]`: automatic database backups (`backup::automatic`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct BackupsConfig {
+    /// Hours between automatic backups; 0 = none.
+    pub every_hours: u32,
+    /// Automatic backups to keep; older ones are deleted. Backups made by hand are never deleted.
+    pub keep: usize,
+}
+
+impl Default for BackupsConfig {
+    fn default() -> Self {
+        Self {
+            every_hours: 24,
+            keep: 7,
+        }
+    }
 }
 
 /// `[drops]`: who rolls what enemies and boxes drop.
@@ -283,6 +304,12 @@ impl Config {
                     "drops.{name} must be between 0 and {RATE_MAX}"
                 )));
             }
+        }
+        if self.backups.keep == 0 {
+            return Err(ConfigError::Invalid(
+                "backups.keep must be at least 1 (every_hours = 0 turns automatic backups off)"
+                    .into(),
+            ));
         }
         if let Some(gc) = &self.gc_login
             && (gc.max_connections_per_ip == 0 || gc.max_failed_logins_per_ip == 0)

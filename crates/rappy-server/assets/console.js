@@ -12,7 +12,8 @@ let events = [];
 let suggestions = [];
 let picked = -1;
 let itemPlayer = null;
-let itemView = "";
+const drawn = {}; // what each list last showed
+let paused = null; // log lines held back while paused
 
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
@@ -23,6 +24,55 @@ function el(tag, attrs = {}, ...children) {
   }
   for (const c of children) e.append(c instanceof Node ? c : document.createTextNode(c ?? ""));
   return e;
+}
+
+/** A name, linked to its wiki article when there is one (the server only sends https addresses from its own list). */
+function guide(name, url) {
+  return url ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name) : name;
+}
+
+/** Whether `data` differs from what `key` last showed. Lists are redrawn only then, so focus and selections survive. */
+function changed(key, data) {
+  const view = JSON.stringify(data);
+  if (drawn[key] === view) return false;
+  drawn[key] = view;
+  return true;
+}
+
+let noticeTimer = null;
+
+/** Say what happened, on any tab. */
+function notify(text, bad = false) {
+  clearTimeout(noticeTimer);
+  $("#notice").textContent = text;
+  $("#notice").className = bad ? "bad" : "";
+  $("#notice").hidden = !text;
+  noticeTimer = setTimeout(() => { $("#notice").hidden = true; }, bad ? 12000 : 6000);
+}
+
+/**
+ * Ask before acting. `fields` = [{ name, label, hint, ...input attributes }]. Resolves to { name: value }, or null when
+ * cancelled.
+ */
+function ask({ title, text = "", action, danger = false, fields = [] }) {
+  const box = $("#ask");
+  $("#ask-title").textContent = title;
+  $("#ask-text").textContent = text;
+  $("#ask-text").hidden = !text;
+  $("#ask-go").textContent = action;
+  $("#ask-go").className = danger ? "danger" : "";
+  $("#ask-fields").replaceChildren(...fields.map(({ name, label, hint, ...attrs }) => el("div", { class: "field" },
+    el("label", { for: `ask-${name}` }, label),
+    el("input", { id: `ask-${name}`, name, autocomplete: "off", ...attrs, ...(hint ? { "aria-describedby": `hint-${name}` } : {}) }),
+    hint ? el("p", { class: "hint", id: `hint-${name}` }, hint) : "")));
+  $("#ask-fields").hidden = !fields.length;
+  box.returnValue = "";
+  box.showModal();
+  // Enter in a field presses the first submit button, which is Cancel; make it mean the action.
+  $("#ask-fields").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("#ask-go").click(); } };
+  ($("#ask-fields input") || $("#ask-go")).focus();
+  return new Promise((resolve) => box.addEventListener("close", () => resolve(box.returnValue === "go"
+    ? Object.fromEntries(fields.map((f) => [f.name, $(`#ask-${f.name}`).value.trim()])) : null), { once: true }));
 }
 
 async function api(path, body) {
@@ -44,6 +94,8 @@ async function api(path, body) {
 function showLogin() {
   clearInterval(poll);
   if (logSource) logSource.close();
+  for (const box of document.querySelectorAll("dialog[open]")) box.close();
+  notify("");
   $("#app").hidden = true;
   $("#logout").hidden = true;
   $("#login").hidden = false;
@@ -58,6 +110,8 @@ async function showApp() {
   $("#login").hidden = true;
   $("#app").hidden = false;
   $("#logout").hidden = false;
+  const wanted = location.hash.slice(1);
+  showTab(document.querySelector(`[data-tab="${CSS.escape(wanted)}"]`) ? wanted : "dashboard");
   refresh();
   poll = setInterval(refresh, 3000);
   openLog();
@@ -67,13 +121,17 @@ async function showApp() {
 $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("#login-error").textContent = "";
+  const go = $("#login-form button");
+  go.disabled = true;
   try {
     await api("/api/login", { password: $("#password").value });
     $("#password").value = "";
     await showApp();
   } catch (err) {
     $("#login-error").textContent = err.message;
+    $("#password").select();
   }
+  go.disabled = false;
 });
 
 $("#logout").addEventListener("click", async () => {
@@ -87,9 +145,13 @@ function showTab(name) {
   for (const t of document.querySelectorAll("[role=tab]")) {
     const on = t.dataset.tab === name;
     t.setAttribute("aria-selected", on);
+    t.tabIndex = on ? 0 : -1;
     $(`#tab-${t.dataset.tab}`).hidden = !on;
   }
+  window.history.replaceState(null, "", `#${name}`);
   if (name === "config" && !$("#config").value) loadConfig();
+  if (name === "dashboard") renderDashboard();
+  if (name === "moderation") renderModeration();
   if (name === "items") renderItems();
   if (name === "accounts") { $("#account-query").focus(); searchAccounts(); }
   if (name === "console") $("#command").focus();
@@ -99,23 +161,38 @@ for (const tab of document.querySelectorAll("[role=tab]")) {
   tab.addEventListener("click", () => showTab(tab.dataset.tab));
 }
 
+$("[role=tablist]").addEventListener("keydown", (e) => {
+  const tabs = [...document.querySelectorAll("[role=tab]")];
+  const at = tabs.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowRight: at + 1, ArrowUp: at - 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (at < 0 || to === undefined) return;
+  e.preventDefault();
+  const tab = tabs[(to + tabs.length) % tabs.length];
+  showTab(tab.dataset.tab);
+  tab.focus();
+});
+
 // --- players and teams ---------------------------------------------------------------------------------------------
 
 async function refresh() {
   try {
     state = await api("/api/state");
   } catch {
+    $("#summary").textContent = "No answer from the server. Trying again…";
+    $("#summary").className = "warn";
     return;
   }
+  $("#summary").className = "muted";
   const players = state.players;
   const teams = new Map(state.teams.map((t) => [t.id, t]));
   const names = new Map(players.map((p) => [p.guild_card, p.name || `#${p.guild_card}`]));
   $("#summary").textContent = `${players.length} online · ${plural(state.teams.length, "team")}`;
 
-  const body = $("#players");
-  body.replaceChildren(...players.map((p) => {
+  if (changed("players", [players.map((p) => ({ ...p, meseta: 0 })), state.teams.map((t) => [t.id, t.episode, t.quest])]))
+  $("#players").replaceChildren(...players.map((p) => {
     const team = p.team != null ? teams.get(p.team) : null;
-    const quest = team && team.quest ? `${team.quest.name}${team.quest.loading ? " (loading)" : ""}` : "";
+    const quest = team && team.quest
+      ? el("span", {}, guide(team.quest.name, team.quest.wiki), team.quest.loading ? " (loading)" : "") : "";
     const character = p.level ? `Lv ${p.level} ${p.class} · ${p.section_id}` : "";
     return el("tr", {},
       el("td", {}, p.name || "(no character yet)",
@@ -123,14 +200,14 @@ async function refresh() {
         p.item_warnings ? el("div", { class: "warn" }, `${p.item_warnings} item warning${p.item_warnings === 1 ? "" : "s"}`) : ""),
       el("td", {}, character),
       el("td", {}, p.place),
-      el("td", {}, p.floor || ""),
+      el("td", {}, guide(p.floor || "", p.floor_wiki)),
       el("td", {}, quest),
       el("td", {}, p.ip),
       el("td", {}, el("div", { class: "actions" },
-        button("Message", () => ask(`Message to ${p.name}:`, (t) => run(`msg ${p.guild_card} ${t}`))),
-        team ? button("Unstick", () => confirmRun(`Warp ${p.name} back to ${team.episode === 2 ? "the Lab" : "Pioneer 2"}?`, `warp ${p.guild_card} 0`)) : "",
+        button("Message", () => message(p)),
+        team ? button("Unstick", () => confirmRun(`Unstick ${p.name}?`, `This warps them back to ${team.episode === 2 ? "the Lab" : "Pioneer 2"}.`, "Warp back", `warp ${p.guild_card} 0`)) : "",
         team ? button("Items", () => { itemPlayer = p.guild_card; showTab("items"); }) : "",
-        button("Kick", () => confirmRun(`Kick ${p.name}? They can reconnect.`, `kick ${p.guild_card}`)),
+        button("Kick", () => confirmRun(`Kick ${p.name}?`, "They are disconnected, but can come back.", "Kick", `kick ${p.guild_card}`)),
         p.muted ? button("Unmute", () => run(`unmute ${p.guild_card}`)) : button("Mute", () => askHours(p, "mute")),
         button("Ban", () => askHours(p, "ban"), "danger"),
       )),
@@ -138,9 +215,9 @@ async function refresh() {
   }));
   $("#no-players").hidden = players.length > 0;
 
-  $("#teams").replaceChildren(...state.teams.map((t) => {
+  if (changed("teams", [state.teams, players.map((p) => [p.guild_card, p.name, p.floor])])) $("#teams").replaceChildren(...state.teams.map((t) => {
     const quest = t.quest
-      ? el("p", {}, `Quest: ${t.quest.name} (#${t.quest.number}, ${t.quest.category})`,
+      ? el("p", {}, "Quest: ", guide(t.quest.name, t.quest.wiki), ` (#${t.quest.number}, ${t.quest.category})`,
           el("span", { class: `badge ${t.quest.loading ? "loading" : "running"}` }, t.quest.loading ? "loading" : "running"))
       : el("p", { class: "muted" }, "No quest running");
     const members = t.players.map((gc, i) => {
@@ -150,8 +227,8 @@ async function refresh() {
     return el("div", { class: "card" },
       el("h3", {}, t.name, t.locked ? el("span", { class: "badge locked" }, "locked") : "",
         t.solo ? el("span", { class: "badge locked" }, "one person") : ""),
-      el("div", { class: "muted" }, `Episode ${t.episode} · ${t.difficulty} · ${t.mode} · ${t.section_id}${t.event !== "none" ? ` · ${t.event}` : ""} · ${plural(t.floor_items, "item")} on the floor`),
-      el("div", { class: "muted" }, [
+      el("div", { class: "gc" }, `Episode ${t.episode} · ${t.difficulty} · ${t.mode} · ${t.section_id}${t.event !== "none" ? ` · ${t.event}` : ""} · ${plural(t.floor_items, "item")} on the floor`),
+      el("div", { class: "gc" }, [
         t.enemies ? `${t.enemies[0]} of ${t.enemies[1]} enemies defeated` : "",
         t.server_drops ? "drops made by the server" : "",
       ].filter(Boolean).join(" · ")),
@@ -160,12 +237,139 @@ async function refresh() {
   }));
   $("#no-teams").hidden = state.teams.length > 0;
 
+  if (!$("#tab-dashboard").hidden) renderDashboard();
   if (!$("#tab-items").hidden) renderItems();
 
-  $("#lobbies").replaceChildren(...state.lobbies
-    .filter((l) => l.players > 0 || l.event !== "none")
+  const lobbies = state.lobbies.filter((l) => l.players > 0);
+  $("#lobbies").replaceChildren(...(lobbies.length ? [] : [el("span", { class: "muted" }, "Every lobby is empty.")]), ...lobbies
     .map((l) => el("span", { class: "chip" }, `Lobby ${l.number}: ${l.players} player${l.players === 1 ? "" : "s"}${l.event !== "none" ? ` · ${l.event}` : ""}`)));
 }
+
+// --- dashboard -----------------------------------------------------------------------------------------------------
+
+function uptime(seconds) {
+  const days = Math.floor(seconds / 86400);
+  return days ? `${days} d ${Math.floor(seconds / 3600) % 24} h` : playTime(seconds);
+}
+
+const size = (bytes) => (bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
+const when = (at) => new Date(at * 1000).toLocaleString();
+
+async function renderDashboard() {
+  let d;
+  try {
+    d = await api("/api/dashboard");
+  } catch {
+    return;
+  }
+  const last = d.backups[0];
+  const suspicious = (state.item_warnings || []).length;
+  const facts = [
+    ["Running for", uptime(d.uptime)],
+    ["Players online", state.players.length],
+    ["Teams", state.teams.length],
+    ["Accounts", d.accounts],
+    ["Characters", d.characters],
+    ["Quests", d.quests],
+    ["Item warnings", suspicious ? el("a", { class: "warn", href: "#items" }, String(suspicious)) : 0],
+    ["Last backup", last ? date(last.at) : "Never"],
+  ];
+  if (changed("facts", [facts.map((f) => String(f[1])), suspicious])) {
+    $("#tiles").replaceChildren(...facts.map(([label, value]) => el("div", {},
+      el("dt", {}, label), el("dd", {}, value instanceof Node ? value : String(value)))));
+  }
+  if (!changed("dashboard", [d.problems, d.log, d.backups, d.news, d.backup_hours, d.backup_keep])) return;
+
+  $("#problems").replaceChildren(...d.problems.map((p) => el("li", {}, el("div", { class: "text warn" }, p))));
+  $("#no-problems").hidden = d.problems.length > 0;
+  $("#log-problems").replaceChildren(...d.log.map((l) => el("li", { class: l.includes("ERROR ") ? "mono error" : "mono" }, l)));
+  $("#no-log-problems").hidden = d.log.length > 0;
+  $("#backup-plan").textContent = d.backup_hours
+    ? `Automatic: every ${d.backup_hours} hours, keeping the newest ${d.backup_keep}. Change it under [backups] on the Config tab.`
+    : "Automatic backups are off ([backups] every_hours = 0 on the Config tab).";
+  $("#backups").replaceChildren(...d.backups.map((b) => el("tr", {},
+    el("td", {}, when(b.at)), el("td", {}, b.name), el("td", {}, size(b.bytes)))));
+  $("#news").replaceChildren(...d.news.map((n) => el("li", {},
+    el("div", { class: "text" }, el("div", { class: "gc" }, when(n.at)), el("div", { class: "post" }, n.text)),
+    button("Delete", () => deleteNews(n), "danger"))));
+}
+
+$("#news-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/news", { text: $("#news-text").value });
+    $("#news-text").value = "";
+    notify("Published on the public site.");
+  } catch (err) {
+    notify(err.message, true);
+  }
+  renderDashboard();
+});
+
+async function deleteNews(post) {
+  if (!await ask({ title: "Delete this news post?", text: "It disappears from the public site.", action: "Delete", danger: true })) return;
+  await api("/api/news/delete", { id: post.id }).then(() => notify("News post deleted."), (err) => notify(err.message, true));
+  renderDashboard();
+}
+
+$("#backup-now").addEventListener("click", async () => {
+  $("#backup-now").disabled = true;
+  await run("backup");
+  $("#backup-now").disabled = false;
+  renderDashboard();
+});
+
+// --- moderation ----------------------------------------------------------------------------------------------------
+
+async function renderModeration() {
+  let m;
+  try {
+    m = await api("/api/moderation");
+  } catch (err) {
+    notify(err.message, true);
+    return;
+  }
+  const lift = (label, title, line) => button(label, async () => {
+    if (!await ask({ title, action: label })) return;
+    await run(line);
+    renderModeration();
+  });
+  const banned = (at, reason) => el("div", { class: "warn" }, `Banned ${until(at)}${reason ? `: ${reason}` : ""}`);
+  if (changed("restricted", m.accounts)) $("#restricted").replaceChildren(...m.accounts.map((a) => el("li", {},
+    el("div", { class: "text" },
+      el("h3", {}, a.username),
+      el("div", { class: "gc" }, `Guild card ${a.id}`),
+      a.suspended ? el("div", { class: "warn" }, "Suspended") : "",
+      a.banned_until ? banned(a.banned_until, a.ban_reason) : "",
+      a.muted_until ? el("div", { class: "warn" }, `Muted ${until(a.muted_until)}`) : ""),
+    el("div", { class: "actions" },
+      a.suspended ? lift("Activate", `Let ${a.username} log in again?`, `activate ${a.username}`) : "",
+      a.banned_until ? lift("Unban", `Lift the ban on ${a.username}?`, `unban ${a.id}`) : "",
+      a.muted_until ? lift("Unmute", `Unmute ${a.username}?`, `unmute ${a.id}`) : ""))));
+  $("#no-restricted").hidden = m.accounts.length > 0;
+  if (changed("ip-bans", m.ip_bans)) $("#ip-bans").replaceChildren(...m.ip_bans.map((b) => el("li", {},
+    el("div", { class: "text" }, el("h3", {}, b.network), banned(b.until, b.reason)),
+    lift("Unban", `Lift the ban on ${b.network}?`, `ipunban ${b.network}`))));
+  $("#no-ip-bans").hidden = m.ip_bans.length > 0;
+  $("#audit").replaceChildren(...m.audit.map((a) => el("tr", {},
+    el("td", {}, when(a.at)), el("td", {}, a.actor), el("td", {}, a.action), el("td", {}, a.target), el("td", {}, a.detail))));
+}
+
+const HOURS = { name: "hours", label: "Hours", type: "number", min: 1, step: 1, hint: "Leave empty to make it permanent." };
+const REASON = { name: "reason", label: "Reason", hint: "Kept in the audit log." };
+
+$("#ipban").addEventListener("click", async () => {
+  const a = await ask({
+    title: "Ban an address",
+    text: "Everyone playing from there is disconnected.",
+    action: "Ban address",
+    danger: true,
+    fields: [{ name: "net", label: "Address or network", required: "", placeholder: "203.0.113.7 or 203.0.113.0/24" }, HOURS, REASON],
+  });
+  if (!a) return;
+  await run(["ipban", a.net, a.hours, a.reason].filter(Boolean).join(" "));
+  renderModeration();
+});
 
 // --- items: inventories and suspicious activity ---------------------------------------------------------------
 
@@ -185,10 +389,31 @@ function icon(name) {
 function itemCard(i, raw) {
   return el("li", {}, icon(i.icon),
     el("div", { class: "text" },
-      el("div", { class: "name" }, i.name),
+      el("div", { class: "name" }, guide(i.name, i.wiki)),
       el("div", { class: "gc" }, [i.kind, i.detail].filter(Boolean).join(" · ")),
       raw ? el("div", { class: "mono" }, `${i.id} · ${i.hex}`) : ""),
     i.count != null ? el("span", { class: "count" }, `×${i.count}`) : "");
+}
+
+const fact = (name, value) => el("div", {}, el("dt", {}, name), el("dd", {}, value));
+
+function renderCharacter(player, c) {
+  $("#character").hidden = !c;
+  if (!c || !changed("character", [player.class, player.section_id, c])) return;
+  $("#character-kind").textContent = `Level ${c.level} ${player.class} · ${player.section_id}`;
+  $("#character-note").textContent = `Without equipment. ${c.live ? "Follows level-ups, materials and mag feeding."
+    : "As they were on joining the team: import the game data to follow level-ups and mag feeding."}`;
+  $("#character-stats").replaceChildren(...c.stats.map(([name, value]) => fact(name, value.toLocaleString())));
+  const mag = c.mag;
+  $("#mag").replaceChildren(...(mag ? [
+    el("ul", { class: "inventory" }, el("li", {}, icon("mag"), el("div", { class: "text" },
+      el("div", { class: "name" }, guide(mag.name, mag.wiki)),
+      el("div", { class: "gc" }, [`Level ${mag.level}`, mag.color, mag.adds.length ? `adds ${mag.adds.join(", ")}` : ""]
+        .filter(Boolean).join(" · "))))),
+    el("dl", { class: "facts stats" }, ...mag.stats.map(([name, value]) => fact(name, (value / 100).toFixed(2))),
+      fact("Synchro", `${mag.synchro}%`), fact("IQ", mag.iq),
+      fact("Photon blasts", mag.blasts.join(", ") || "None yet")),
+  ] : [el("p", { class: "muted" }, "No mag equipped.")]));
 }
 
 async function renderItems() {
@@ -197,7 +422,7 @@ async function renderItems() {
   if (itemPlayer == null || !inTeams.some((p) => p.guild_card === itemPlayer)) {
     itemPlayer = inTeams.length ? inTeams[0].guild_card : null;
   }
-  select.replaceChildren(...(inTeams.length ? inTeams.map((p) => {
+  if (changed("item-players", [itemPlayer, inTeams.map((p) => [p.guild_card, p.name, p.place])])) select.replaceChildren(...(inTeams.length ? inTeams.map((p) => {
     const o = el("option", { value: p.guild_card }, `${p.name} · ${p.place}`);
     if (p.guild_card === itemPlayer) o.selected = true;
     return o;
@@ -207,25 +432,28 @@ async function renderItems() {
   $("#item-mode").textContent = state.item_enforce ? "Blocking: commands that do not add up are dropped."
     : "Watching: problems are logged, not blocked ([items] enforce = true blocks them).";
   const warnings = state.item_warnings || [];
-  $("#warnings").replaceChildren(...warnings.map((w) => el("li", { class: w.blocked ? "blocked" : "" },
+  if (changed("warnings", warnings)) $("#warnings").replaceChildren(...warnings.map((w) => el("li", {}, el("div", { class: "text" },
     el("div", {}, w.reason),
     el("div", { class: "gc" }, `${new Date(w.at * 1000).toLocaleTimeString()} · ${w.player || "?"} (guild card ${w.guild_card}) · ${w.team}`,
-      el("span", { class: `badge ${w.blocked ? "blocked" : "logged"}` }, w.blocked ? "blocked" : "logged")),
+      el("span", { class: `badge ${w.blocked ? "blocked" : "logged"}` }, w.blocked ? "blocked" : "logged"))),
   )));
   $("#no-warnings").hidden = warnings.length > 0;
 
   let items = [];
+  let character = null;
   let note = "Items are tracked for players in teams; nobody is in one right now.";
   if (itemPlayer != null) {
     try {
       const r = await api(`/api/inventory/${itemPlayer}`);
       items = r.items;
+      character = r.character;
       note = r.note || (items.length ? "" : "Empty inventory.");
     } catch (err) {
       note = err.message;
     }
   }
   const player = inTeams.find((p) => p.guild_card === itemPlayer);
+  renderCharacter(player, player && character);
   $("#item-note").textContent = note;
   $("#item-count").hidden = $("#item-meseta").hidden = !player;
   if (player) {
@@ -233,12 +461,8 @@ async function renderItems() {
     $("#item-meseta").textContent = `about ${(player.meseta ?? 0).toLocaleString()} Meseta`;
     $("#item-meseta").title = "An estimate: the game does not report bank withdrawals and shop sales";
   }
-  // Redraw only when something changed, so a selection survives the refresh every few seconds.
   const raw = $("#item-raw").checked;
-  const view = JSON.stringify([raw, items]);
-  if (view === itemView) return;
-  itemView = view;
-  $("#inventory").replaceChildren(...items.map((i) => itemCard(i, raw)));
+  if (changed("inventory", [raw, items])) $("#inventory").replaceChildren(...items.map((i) => itemCard(i, raw)));
 }
 
 $("#item-player").addEventListener("change", (e) => {
@@ -274,17 +498,19 @@ async function searchAccounts() {
 
 function accountCard(a) {
   // Changes run as console commands, so they are audited and shown in the log like typed ones.
-  const change = (question, line) => { if (confirm(question)) run(line).then(searchAccounts); };
+  const change = async (title, action, line, text = "", danger = false) => {
+    if (await ask({ title, text, action, danger })) run(line).then(searchAccounts);
+  };
   const suspended = a.status !== "active";
   const moderator = a.role === "moderator";
   const who = { name: a.username, guild_card: a.id };
   return el("div", { class: "card" },
-    el("h3", {}, a.username,
+    el("h2", {}, a.username,
       suspended ? el("span", { class: "badge blocked" }, a.status) : "",
       a.banned_until ? el("span", { class: "badge blocked" }, "banned") : "",
       a.muted_until ? el("span", { class: "badge logged" }, "muted") : "",
       moderator ? el("span", { class: "badge running" }, "moderator") : ""),
-    el("div", { class: "muted" }, `Guild card ${a.id} · created ${date(a.created_at)}`),
+    el("div", { class: "gc" }, `Guild card ${a.id} · created ${date(a.created_at)}`),
     a.banned_until ? el("div", { class: "warn" }, `Banned ${until(a.banned_until)}${a.ban_reason ? `: ${a.ban_reason}` : ""}`) : "",
     a.muted_until ? el("div", { class: "warn" }, `Muted ${until(a.muted_until)}`) : "",
     ...a.serials.map((s) => el("div", { class: "serial" }, "Serial ", el("code", {}, s),
@@ -296,20 +522,25 @@ function accountCard(a) {
       : el("p", { class: "muted" }, "No characters yet"),
     el("div", { class: "actions" },
       suspended
-        ? button("Activate", () => change(`Let ${a.username} log in again?`, `activate ${a.username}`))
-        : button("Suspend", () => change(`Suspend ${a.username}? They cannot log in until activated.`, `suspend ${a.username}`), "danger"),
-      a.banned_until ? button("Unban", () => change(`Lift the ban on ${a.username}?`, `unban ${a.id}`))
-        : button("Ban", () => askHours(who, "ban", searchAccounts)),
-      a.muted_until ? button("Unmute", () => change(`Unmute ${a.username}?`, `unmute ${a.id}`))
+        ? button("Activate", () => change(`Let ${a.username} log in again?`, "Activate", `activate ${a.username}`))
+        : button("Suspend", () => change(`Suspend ${a.username}?`, "Suspend", `suspend ${a.username}`, "They cannot log in until you activate the account.", true), "danger"),
+      a.banned_until ? button("Unban", () => change(`Lift the ban on ${a.username}?`, "Unban", `unban ${a.id}`))
+        : button("Ban", () => askHours(who, "ban", searchAccounts), "danger"),
+      a.muted_until ? button("Unmute", () => change(`Unmute ${a.username}?`, "Unmute", `unmute ${a.id}`))
         : button("Mute", () => askHours(who, "mute", searchAccounts)),
       moderator
-        ? button("Remove moderator", () => change(`${a.username} is no longer a moderator?`, `role ${a.username} player`))
-        : button("Make moderator", () => change(`Let ${a.username} use the moderation chat commands?`, `role ${a.username} moderator`)),
+        ? button("Remove moderator", () => change(`Remove ${a.username} as moderator?`, "Remove", `role ${a.username} player`))
+        : button("Make moderator", () => change(`Make ${a.username} a moderator?`, "Make moderator", `role ${a.username} moderator`, "They can use the moderation chat commands in the game.")),
     ));
 }
 
 async function newKey(account, serial) {
-  if (!confirm(`Replace the access key of ${account.username} (${serial})? The old key stops working.`)) return;
+  if (!await ask({
+    title: `Replace the access key of ${account.username}?`,
+    text: `Serial ${serial}. The old key stops working.`,
+    action: "Make a new key",
+    danger: true,
+  })) return;
   try {
     // Not through run(): the key must not end up in the log pane.
     const r = await api("/api/command", { line: `newkey ${serial}` });
@@ -319,7 +550,7 @@ async function newKey(account, serial) {
     $("#key-value").textContent = key;
     $("#key-dialog").showModal();
   } catch (err) {
-    $("#account-note").textContent = err.message;
+    notify(err.message, true);
   }
 }
 
@@ -328,34 +559,56 @@ $("#key-dialog").addEventListener("close", () => { $("#key-value").textContent =
 $("#account-form").addEventListener("submit", (e) => { e.preventDefault(); searchAccounts(); });
 
 function button(label, onclick, extra = "") {
-  return el("button", { class: `small ${extra}`.trim(), type: "button", onclick }, label);
+  return el("button", { class: `ghost small ${extra}`.trim(), type: "button", onclick }, label);
 }
 
-function ask(question, then) {
-  const answer = prompt(question);
-  if (answer && answer.trim()) then(answer.trim());
+async function message(p) {
+  const a = await ask({ title: `Message ${p.name}`, action: "Send", fields: [{ name: "text", label: "Message", required: "" }] });
+  if (a && a.text) run(`msg ${p.guild_card} ${a.text}`);
 }
 
-function askHours(p, what, then = () => {}) {
-  const hours = prompt(`${what === "ban" ? "Ban" : "Mute"} ${p.name} for how many hours? (empty = permanent)`, "24");
-  if (hours === null) return;
-  if (hours.trim() && !/^\d+$/.test(hours.trim())) return alert("Hours must be a whole number.");
-  const reason = prompt("Reason (kept in the audit log):", "") ?? "";
-  run(`${what} ${p.guild_card} ${hours.trim()} ${reason}`.replace(/\s+/g, " ").trim()).then(then);
+async function askHours(p, what, then = () => {}) {
+  const ban = what === "ban";
+  const a = await ask({
+    title: `${ban ? "Ban" : "Mute"} ${p.name}`,
+    text: ban ? "They are disconnected and cannot log in." : "They can play, but not chat.",
+    action: ban ? "Ban" : "Mute",
+    danger: ban,
+    fields: [{ ...HOURS, value: 24 }, REASON],
+  });
+  if (a) run([what, p.guild_card, a.hours, a.reason].filter(Boolean).join(" ")).then(then);
 }
 
-function confirmRun(question, command) {
-  if (confirm(question)) run(command);
+async function confirmRun(title, text, action, command) {
+  if (await ask({ title, text, action })) run(command);
 }
 
 // --- console -------------------------------------------------------------------------------------------------------
 
+const LEVELS = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
+
+/** Whether the level and text filters show this line. Typed commands and their output have no level: always shown. */
+function shown(line) {
+  const level = LEVELS.findIndex((l) => line.classList.contains(l));
+  const text = $("#filter").value.toLowerCase();
+  return (level < 0 || level >= Number($("#level").value)) && line.textContent.toLowerCase().includes(text);
+}
+
+function filterLog() {
+  for (const line of $("#log").children) line.hidden = !shown(line);
+}
+
 function addLog(text, cls) {
+  if (paused && !cls) {
+    paused.push(text);
+    if (paused.length > 2000) paused.shift();
+    $("#pause").textContent = `Resume (${paused.length} new)`;
+    return;
+  }
   const log = $("#log");
   const level = cls || (text.match(/\b(TRACE|DEBUG|INFO|WARN|ERROR)\b/) || [])[1] || "INFO";
   const line = el("div", { class: level }, text);
-  const filter = $("#filter").value.toLowerCase();
-  line.hidden = filter && !text.toLowerCase().includes(filter);
+  line.hidden = !shown(line);
   log.append(line);
   while (log.childElementCount > 2000) log.firstElementChild.remove();
   if ($("#follow").checked) log.scrollTop = log.scrollHeight;
@@ -369,21 +622,43 @@ function openLog() {
   logSource.onerror = () => addLog("[log connection lost; retrying]", "WARN");
 }
 
-$("#filter").addEventListener("input", () => {
-  const f = $("#filter").value.toLowerCase();
-  for (const line of $("#log").children) line.hidden = f && !line.textContent.toLowerCase().includes(f);
+$("#filter").addEventListener("input", filterLog);
+$("#level").addEventListener("change", filterLog);
+$("#pause").addEventListener("click", () => {
+  const held = paused;
+  paused = held ? null : [];
+  $("#pause").textContent = held ? "Pause" : "Resume";
+  $("#pause").setAttribute("aria-pressed", !held);
+  for (const line of held || []) addLog(line);
+});
+$("#download").addEventListener("click", () => {
+  const lines = [...$("#log").children].filter((l) => !l.hidden).map((l) => l.textContent);
+  const link = el("a", {
+    href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain" })),
+    download: `rappy-log-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.txt`,
+  });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 $("#clear").addEventListener("click", () => $("#log").replaceChildren());
 
+/** Run a console command, show it in the log pane and return its output. */
 async function run(line) {
   addLog(`> ${line}`, "cmd");
+  let output;
+  let failed = false;
   try {
     const r = await api("/api/command", { line });
+    output = r.output || "";
     for (const l of (r.output || "").split("\n")) if (l) addLog(l, "out");
   } catch (err) {
-    addLog(`error: ${err.message}`, "ERROR");
+    failed = true;
+    output = `error: ${err.message}`;
+    addLog(output, "ERROR");
   }
+  if ($("#tab-console").hidden) notify(output, failed || output.startsWith("error"));
   refresh();
+  return output;
 }
 
 $("#command-form").addEventListener("submit", (e) => {
@@ -522,7 +797,7 @@ function status(text, cls) {
 }
 
 async function checkConfig(save) {
-  if (save && !confirm("Save the config? The server picks it up within about 10 seconds.")) return;
+  if (save && !await ask({ title: "Save the config?", text: "The server picks it up within about 10 seconds.", action: "Save" })) return;
   try {
     const r = await api("/api/config", { text: $("#config").value, save });
     if (!r.ok) status(r.error, "bad");
@@ -535,6 +810,11 @@ async function checkConfig(save) {
 $("#validate").addEventListener("click", () => checkConfig(false));
 $("#save").addEventListener("click", () => checkConfig(true));
 $("#revert").addEventListener("click", loadConfig);
+
+window.addEventListener("hashchange", () => {
+  const name = location.hash.slice(1);
+  if (!$("#app").hidden && document.querySelector(`[data-tab="${CSS.escape(name)}"]`)) showTab(name);
+});
 
 // --- start ---------------------------------------------------------------------------------------------------------
 

@@ -1,15 +1,22 @@
-//! The public site: an Online page (players, teams and lobbies now, without addresses or guild cards), characters and
-//! their profiles, Challenge rankings, and a Register page where a visitor picks a name and gets a new account with a GameCube licence (serial and access key), shown
-//! once. A small HTTP/1.1 subset, one request per connection, no cookies; one small script (Copy buttons). It is plain HTTP: when it is
-//! reachable from outside, put an HTTPS reverse proxy in front (the per-IP quota then needs the proxy to be the only
-//! client sharing an address, see TD-31).
+//! The public site: an Online page (news, players, teams and lobbies now, without addresses or guild cards), the
+//! server's quests and items with links to the fan wikis' articles (`wiki`), characters and their profiles, Challenge
+//! rankings, and a Register page where a visitor picks a name and gets a new account with a GameCube licence (serial
+//! and access key), shown once. A small HTTP/1.1 subset, one request per connection, no cookies; one small script (Copy
+//! buttons and search). It is plain HTTP: when it is reachable from outside, put an HTTPS reverse proxy in front (the
+//! per-IP quota then needs the proxy to be the only client sharing an address, see TD-31).
 
 use crate::challenge::{self, Ranked};
 use crate::characters::{self, Summary};
+use crate::game_data::ItemNames;
 use crate::gc::Db;
+use crate::growth::Character;
 use crate::http::{self, Request, escape};
 use crate::identity::{self, IdentityError};
-use crate::ship::ShipHandle;
+use crate::news::{self, Post};
+use crate::quests::{Mode, QuestIndex};
+use crate::ship::{CharacterView, ItemView, PlayerView, QuestView, ShipHandle, Snapshot};
+use crate::wiki;
+use rappy_protocol::{gc_char, gc_lobby::CharData};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
@@ -39,6 +46,8 @@ struct Site {
 
 /// The admin console's stylesheet (Dracula), shared so both sites look alike.
 const STYLE: &str = include_str!("../assets/console.css");
+/// The item pictures (an SVG sprite), shared with the console.
+const ICONS: &str = include_str!("../assets/icons.html");
 const ICON: &[u8] = include_bytes!("../assets/rappy-server.png");
 const SCRIPT: &str = include_str!("../assets/site.js");
 
@@ -95,16 +104,17 @@ async fn handle(mut stream: TcpStream, peer: SocketAddr, site: &Site) -> std::io
         .unwrap_or_else(|e| e.into_inner())
         .is_ip_banned(ip);
     let response = if banned {
-        page(
+        message(
             403,
             site,
             "",
-            "<p>This address may not create accounts.</p>",
+            "No access",
+            "This address may not use this site.",
         )
     } else {
         match http::read_request(&mut stream, MAX_BODY).await? {
             Ok(req) => route(req, ip, site).await,
-            Err(status) => page(status, site, "", "<p>Bad request.</p>"),
+            Err(status) => message(status, site, "", "Bad request", "Go back and try again."),
         }
     };
     stream.write_all(&response).await?;
@@ -120,12 +130,41 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .admin_snapshot();
-            shell(200, site, host, Tab::Online, &online(&snapshot))
+            let posts = read(site, |c| news::latest(c, NEWS_SHOWN)).await;
+            let html = online(&snapshot, &posts.unwrap_or_default());
+            shell(200, site, host, Tab::Online, &html)
         }
-        ("GET", "/players") => match read(site, |c| characters::top(c, PLAYERS_MAX)).await {
-            Some(list) => shell(200, site, host, Tab::Players, &players(&list)),
-            None => unavailable(site, host),
-        },
+        ("GET", "/quests") => {
+            let index = site
+                .ship
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .quests
+                .clone();
+            shell(200, site, host, Tab::Quests, &quests(&index))
+        }
+        ("GET", "/items") => {
+            let names = site
+                .ship
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .item_names
+                .clone();
+            shell(200, site, host, Tab::Items, &items(&names))
+        }
+        ("GET", "/players") => {
+            let playing = playing(site);
+            let by_level = move |c: &rusqlite::Connection| {
+                let list = characters::top(c, PLAYERS_MAX, |c| playing.contains_key(&key(c)))?;
+                Ok((list, playing))
+            };
+            match read(site, by_level).await {
+                Some((list, playing)) => {
+                    shell(200, site, host, Tab::Players, &players(&list, &playing))
+                }
+                None => unavailable(site, host),
+            }
+        }
         ("GET", "/challenge") => match read(site, |c| challenge::rankings(c, RUNS_PER_STAGE)).await
         {
             Some(runs) => shell(200, site, host, Tab::Challenge, &rankings(&runs)),
@@ -134,8 +173,25 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
         ("GET", path) if path.starts_with("/player/") => {
             let id = path["/player/".len()..].parse::<i64>().unwrap_or(0);
             match read(site, move |c| characters::public(c, id)).await {
-                Some(Some(c)) => shell(200, site, host, Tab::Players, &profile(&c)),
-                Some(None) => shell(404, site, host, Tab::Players, "<p>No such character.</p>"),
+                Some(Some((c, data))) => {
+                    let names = site
+                        .ship
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .item_names
+                        .clone();
+                    let equipment = data.map(|d| equipment(&d, &names)).unwrap_or_default();
+                    let playing = playing(site);
+                    let html = profile(&c, playing.get(&key(&c)), &equipment);
+                    shell(200, site, host, Tab::Players, &html)
+                }
+                Some(None) => message(
+                    404,
+                    site,
+                    host,
+                    "No such character",
+                    "It may have been deleted. See <a href=\"/players\">all characters</a>.",
+                ),
                 None => unavailable(site, host),
             }
         }
@@ -146,23 +202,59 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             http::response(200, "text/css; charset=utf-8", "", STYLE.as_bytes())
         }
         ("GET", "/icon.png") => http::response(200, "image/png", "", ICON),
+        ("GET", path) if let Some(font) = http::font(path) => font,
         ("GET", "/site.js") => {
             http::response(200, "text/javascript; charset=utf-8", "", SCRIPT.as_bytes())
         }
-        (_, "/" | "/register") => page(405, site, host, "<p>Method not allowed.</p>"),
-        _ => shell(
+        (_, "/" | "/register") => message(
+            405,
+            site,
+            host,
+            "Method not allowed",
+            "Go back and try again.",
+        ),
+        _ => message(
             404,
             site,
             host,
-            Tab::None,
-            "<p>Not found. <a href=\"/\">Who is online</a> or <a href=\"/register\">register</a>.</p>",
+            "Page not found",
+            "See <a href=\"/\">who is online</a> or <a href=\"/register\">register</a>.",
         ),
     }
+}
+
+/// Who is online now: (account, character name) and the team's quest, if it plays one.
+type Playing = HashMap<(i64, String), Option<QuestView>>;
+
+fn playing(site: &Site) -> Playing {
+    let s = site
+        .ship
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .admin_snapshot();
+    playing_in(&s)
+}
+
+fn playing_in(s: &Snapshot) -> Playing {
+    let quest = |p: &PlayerView| {
+        let team = s.teams.iter().find(|t| Some(t.id) == p.team)?;
+        team.quest.clone()
+    };
+    s.players
+        .iter()
+        .map(|p| ((i64::from(p.guild_card), p.name.clone()), quest(p)))
+        .collect()
+}
+
+fn key(c: &Summary) -> (i64, String) {
+    (c.account_id, c.name.clone())
 }
 
 /// Characters on the Players page.
 const PLAYERS_MAX: usize = 100;
 const RUNS_PER_STAGE: u32 = 5;
+/// News posts on the Online page.
+const NEWS_SHOWN: u32 = 3;
 
 /// Read from the database off the async runtime; None (logged) if that fails.
 async fn read<T: Send + 'static>(
@@ -179,8 +271,19 @@ async fn read<T: Send + 'static>(
 }
 
 fn unavailable(site: &Site, host: &str) -> Vec<u8> {
-    let text = "<p>Something went wrong. Try again later.</p>";
-    shell(500, site, host, Tab::None, text)
+    message(
+        500,
+        site,
+        host,
+        "Something went wrong",
+        "Try again in a few minutes.",
+    )
+}
+
+/// A page with nothing but a heading and one line. `text` is HTML.
+fn message(status: u16, site: &Site, host: &str, title: &str, text: &str) -> Vec<u8> {
+    let html = format!("<h1>{title}</h1><p>{text}</p>");
+    shell(status, site, host, Tab::None, &html)
 }
 
 /// "3 h 20 min".
@@ -197,16 +300,158 @@ fn day(at: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// The Players page: characters by level. No account names, serials or guild cards.
-fn players(list: &[Summary]) -> String {
+/// A name, linked to its wiki article if there is one. In a new tab: the Online page reloads itself.
+fn guide(name: &str, url: Option<&str>) -> String {
+    let name = escape(name);
+    match url {
+        Some(url) => format!(
+            "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{name}</a>",
+            escape(url)
+        ),
+        None => name,
+    }
+}
+
+/// A search box that `site.js` shows and wires to the page's lists.
+fn search(what: &str) -> String {
+    format!(
+        "<div class=\"toolbar\" id=\"search\" hidden><input type=\"search\" placeholder=\"Search {what}\" \
+         aria-label=\"Search {what}\"></div><p class=\"muted\" id=\"no-match\" role=\"status\" hidden>No {what} match. \
+         Try a shorter name.</p>"
+    )
+}
+
+/// The name of the Quests and Items pages together.
+const GUIDE: &str = "Hunter's Guide";
+
+/// The top of a Hunter's Guide page: its title and the links between its pages.
+fn guide_head(active: Tab) -> String {
+    let tab = |t: Tab, href: &str, label: &str| {
+        let current = if t == active {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        format!("<a href=\"{href}\"{current}>{label}</a>")
+    };
+    format!(
+        "<h1>{GUIDE}</h1><nav class=\"tabs\" aria-label=\"{GUIDE}\">{}{}</nav>",
+        tab(Tab::Quests, "/quests", "Quests"),
+        tab(Tab::Items, "/items", "Items")
+    )
+}
+
+/// The Quests page: what this server offers, by episode and category. Names only, not the quests' own texts.
+fn quests(index: &QuestIndex) -> String {
+    let head = guide_head(Tab::Quests);
+    if index.is_empty() {
+        return format!("{head}<p class=\"muted\">This server has no quests yet.</p>");
+    }
+    let mut html = format!(
+        "{head}<p class=\"muted\">Choose a quest to read its guide on a fan wiki. You can join a team in the \
+         middle of a quest marked <span class=\"badge running\">join anytime</span></p>{}",
+        search("quests")
+    );
+    for (episode, mode, title) in [
+        (1, Mode::Normal, "Episode I"),
+        (2, Mode::Normal, "Episode II"),
+        (1, Mode::Battle, "Battle, Episode I"),
+        (2, Mode::Battle, "Battle, Episode II"),
+        (1, Mode::Challenge, "Challenge, Episode I"),
+        (2, Mode::Challenge, "Challenge, Episode II"),
+        (1, Mode::Download, "Download to your memory card, Episode I"),
+        (
+            2,
+            Mode::Download,
+            "Download to your memory card, Episode II",
+        ),
+    ] {
+        let categories = index.categories(mode, episode);
+        if categories.is_empty() {
+            continue;
+        }
+        html.push_str(&format!(
+            "<section class=\"panel\" data-group><h2>{title}</h2><div class=\"quests\">"
+        ));
+        for category in categories {
+            let list: String = index
+                .in_category(mode, episode, category)
+                .iter()
+                .map(|q| {
+                    let badge = if q.joinable {
+                        " <span class=\"badge running\">join anytime</span>"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<li data-find>{}{badge}</li>",
+                        guide(&q.name, wiki::quest(&q.name, q.mode))
+                    )
+                })
+                .collect();
+            html.push_str(&format!(
+                "<section data-group><h3>{}</h3><ul>{list}</ul></section>",
+                escape(category)
+            ));
+        }
+        html.push_str("</div></section>");
+    }
+    html
+}
+
+/// The Items page: every item by type.
+fn items(names: &ItemNames) -> String {
+    let head = guide_head(Tab::Items);
+    if names.is_empty() {
+        return format!("{head}<p class=\"muted\">This server has no item list yet.</p>");
+    }
+    let kinds = names.by_kind();
+    let jump: String = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, (_, kind, _))| format!("<a href=\"#type-{i}\">{kind}</a>"))
+        .collect();
+    let mut html = format!(
+        "{ICONS}{head}<p class=\"muted\">Choose an item to read about it on a fan wiki.</p>{}\
+         <nav class=\"jump\" aria-label=\"Item types\">{jump}</nav>",
+        search("items")
+    );
+    for (i, (icon, kind, names)) in kinds.iter().enumerate() {
+        let list: String = names
+            .iter()
+            .map(|n| {
+                format!(
+                    "<li data-find><svg class=\"icon small {icon}\" aria-hidden=\"true\"><use href=\"#icon-{icon}\"/></svg>\
+                     <span class=\"text\">{}</span></li>",
+                    guide(n, wiki::item(n))
+                )
+            })
+            .collect();
+        html.push_str(&format!(
+            "<section class=\"panel\" data-group id=\"type-{i}\"><h2>{kind}</h2><ul class=\"inventory names\">{list}</ul></section>"
+        ));
+    }
+    html
+}
+
+/// The Players page: who is online, then the others, by level, and the quests they are on. No account names, serials or guild cards.
+fn players(list: &[Summary], playing: &Playing) -> String {
     if list.is_empty() {
-        return "<h2>Characters</h2><p class=\"muted\">Nobody has played here yet.</p>".into();
+        return "<h1>Players</h1><p class=\"muted\">Nobody has played here yet. <a href=\"/connect\">Be the \
+                first</a>.</p>".into();
     }
     let rows: String = list
         .iter()
         .map(|c| {
+            let now = playing.get(&key(c));
+            let online = now.map_or("", |_| " <span class=\"badge running\">online</span>");
+            let quest = now.and_then(|q| q.as_ref()).map_or_else(
+                || "<td class=\"quest none\">–</td>".into(),
+                |q| format!("<td class=\"quest\">{}</td>", guide(&q.name, q.wiki)),
+            );
             format!(
-                "<tr><td><a href=\"/player/{}\">{}</a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td><a href=\"/player/{}\">{}</a>{online}</td>{quest}<td>{}</td><td>{}</td>\
+                 <td class=\"optional\">{}</td><td class=\"optional\">{}</td><td class=\"optional\">{}</td></tr>",
                 c.id,
                 escape(&c.name),
                 c.level,
@@ -218,19 +463,148 @@ fn players(list: &[Summary]) -> String {
         })
         .collect();
     format!(
-        "<h2>Characters</h2><div class=\"table-wrap\"><table><thead><tr><th>Name</th><th>Level</th><th>Class</th>\
-         <th>Section ID</th><th>Time played here</th><th>Last seen</th></tr></thead><tbody>{rows}</tbody></table>\
-         </div><p class=\"muted\">The {PLAYERS_MAX} highest levels.</p>"
+        "<h1>Players</h1><p class=\"muted\">Characters that have played here: those online first, then by level \
+         ({PLAYERS_MAX} at most). Choose one to see its stats and equipment, or a quest to read its guide.</p><div class=\"panel table-wrap\"><table class=\"players\"><thead><tr><th>Name</th><th class=\"quest\">Quest</th><th>Level</th><th>Class</th>\
+         <th class=\"optional\">Section ID</th><th class=\"optional\">Time played here</th><th class=\"optional\">Last seen</th></tr></thead>\
+         <tbody>{rows}</tbody></table></div>"
     )
 }
 
-/// One character's page.
-fn profile(c: &Summary) -> String {
-    let tile = |label: &str, value: &str| {
-        format!(
-            "<div class=\"card stat\"><div class=\"value\">{value}</div><div class=\"muted\">{label}</div></div>"
-        )
+/// One line of a `facts` list. `value` is HTML.
+fn fact(label: &str, value: &str) -> String {
+    format!("<div><dt>{label}</dt><dd>{value}</dd></div>")
+}
+
+/// What a character's or mag's stat does in the game; no two share a label.
+/// The numbers are from pso-decomp's `TObjAction.cpp`, `TItemMag.cpp` and `PhotonBlastResults.cpp`.
+fn stat_help(label: &str) -> &'static str {
+    match label {
+        "HP" => "Hit points. How much damage you can take before you fall.",
+        "TP" => "Technique points. Casting a technique uses them up. Androids have none.",
+        "ATP" => "Attack power. Raises the damage of your weapons.",
+        "DFP" => "Defense power. Every 5 points take about 1 off the damage of each hit.",
+        "MST" => {
+            "Mental strength. Raises technique damage, healing and TP. You also need it to learn stronger techniques."
+        }
+        "ATA" => "Attack accuracy. Raises the chance that your attacks hit.",
+        "EVP" => "Evasion. Every 5 points make enemy attacks 1% less likely to hit you.",
+        "LCK" => {
+            "Luck. Your chance of a critical hit, which does 1.5 times the damage. Every 5 points add 1%, up to 20%."
+        }
+        "DEF" => {
+            "Mag defense. Each full level adds 1 DFP to its owner. The decimals show progress to the next level."
+        }
+        "POW" => {
+            "Mag power. Each full level adds 2 ATP to its owner. The decimals show progress to the next level."
+        }
+        "DEX" => {
+            "Mag dexterity. Each full level adds 0.5 ATA to its owner. The decimals show progress to the next level."
+        }
+        "MIND" => {
+            "Mag mind. Each full level adds 2 MST to its owner. The decimals show progress to the next level."
+        }
+        "Synchro" => {
+            "How well the mag and its owner work together, up to 120%. Makes most photon blasts stronger and the mag more likely to help in a fight. Feeding changes it, and falling in battle costs 5%."
+        }
+        "IQ" => {
+            "How clever the mag is, up to 200. Makes photon blasts and the mag's own support techniques stronger. Feeding changes it."
+        }
+        "Photon blasts" => {
+            "Special attacks and support the mag can release when its gauge is full. It can learn up to three as it evolves."
+        }
+        _ => "",
+    }
+}
+
+/// A `fact` that explains itself on hover, keyboard focus or tap.
+fn stat(label: &str, value: &str) -> String {
+    format!(
+        "<div tabindex=\"0\"><dt>{label}</dt><dd>{value}</dd><dd class=\"tip\">{}</dd></div>",
+        stat_help(label)
+    )
+}
+
+/// An item with its picture. `about` is plain text.
+fn item_row(icon: &str, name: &str, url: Option<&str>, about: &str) -> String {
+    format!(
+        "<li><svg class=\"icon {icon}\" aria-hidden=\"true\"><use href=\"#icon-{icon}\"/></svg><div class=\"text\">\
+         <div class=\"name\">{}</div><div class=\"gc\">{}</div></div></li>",
+        guide(name, url),
+        escape(about)
+    )
+}
+
+/// What a character wears, its stats and its mag, as last saved. Nothing else it carries is shown.
+fn equipment(data: &CharData, names: &ItemNames) -> String {
+    let inventory = gc_char::inventory_items(data);
+    let mut worn: Vec<_> = gc_char::equipped(data)
+        .into_iter()
+        .map(|at| inventory[at])
+        .collect();
+    worn.sort_by_key(|i| (i[0], i[1])); // weapon, armor, shield, units, mag
+    let mag = worn.iter().find(|i| i[0] == 2);
+    let c = CharacterView::new(&Character::new(data), mag, names, false);
+    let stats: String = c
+        .stats
+        .iter()
+        .map(|(name, value)| stat(name, &value.to_string()))
+        .collect();
+    let mut items: String = worn
+        .iter()
+        .filter(|i| i[0] != 2)
+        .map(|i| {
+            let v = ItemView::new(i, names);
+            let about = match v.detail.as_str() {
+                "" => v.kind.to_string(),
+                detail => format!("{} · {detail}", v.kind),
+            };
+            item_row(v.icon, &v.name, v.wiki, &about)
+        })
+        .collect();
+    items = match items.as_str() {
+        "" => "<p class=\"muted\">Nothing equipped.</p>".into(),
+        items => format!("<ul class=\"inventory\">{items}</ul>"),
     };
+    let mag = c.mag.map_or_else(
+        || "<p class=\"muted\">No mag equipped.</p>".into(),
+        |m| {
+            let mut about = format!("Level {} · {}", m.level, m.color);
+            if !m.adds.is_empty() {
+                about.push_str(&format!(" · adds {}", m.adds.join(", ")));
+            }
+            let blasts = match m.blasts.as_slice() {
+                [] => "None yet".into(),
+                blasts => escape(&blasts.join(", ")),
+            };
+            let stats: String = m
+                .stats
+                .iter()
+                .map(|&(name, v)| stat(name, &format!("{}.{:02}", v / 100, v % 100)))
+                .collect();
+            format!(
+                "<ul class=\"inventory\">{}</ul><dl class=\"facts stats\">{stats}{}{}{}</dl>",
+                item_row("mag", &m.name, m.wiki, &about),
+                stat("Synchro", &format!("{}%", m.synchro)),
+                stat("IQ", &m.iq.to_string()),
+                stat("Photon blasts", &blasts)
+            )
+        },
+    );
+    format!(
+        "<section class=\"panel\"><h2>Stats</h2><dl class=\"facts stats\">{stats}</dl>\
+         <p class=\"muted\">Without equipment. This page updates when the player enters a lobby or leaves a team.</p></section>\
+         <section class=\"panel\"><h2>Equipped mag</h2>{mag}</section>\
+         <section class=\"panel\"><h2>Equipped items</h2>{items}</section>"
+    )
+}
+
+/// One character's page. `now` = online, and its quest; `equipment` is HTML.
+fn profile(c: &Summary, now: Option<&Option<QuestView>>, equipment: &str) -> String {
+    let online = now.map_or("", |_| " <span class=\"badge running\">online</span>");
+    let quest = now.and_then(|q| q.as_ref()).map_or(String::new(), |q| {
+        let name = guide(&q.name, q.wiki);
+        format!("<div class=\"quest\"><dt>Quest</dt><dd>{name}</dd></div>")
+    });
     let times = if c.challenge.is_empty() {
         "<p class=\"muted\">No stage finished online yet.</p>".into()
     } else {
@@ -245,32 +619,34 @@ fn profile(c: &Summary) -> String {
         format!("<div class=\"chips\">{chips}</div>")
     };
     format!(
-        "<h2>{}</h2><div class=\"stats\">{}{}{}{}</div>\
-         <h2>Best online Challenge times</h2>{times}\
-         <p class=\"muted\">First seen {}, last seen {}. <a href=\"/players\">All characters</a></p>",
+        "{ICONS}<h1>{}{online}</h1><dl class=\"panel facts\">{quest}{}{}{}{}{}{}</dl><div class=\"panels\">{equipment}\
+         <section class=\"panel\"><h2>Best online Challenge times</h2>{times}</section></div>\
+         <p class=\"calls\"><a href=\"/players\">All players</a></p>",
         escape(&c.name),
-        tile("level", &c.level.to_string()),
-        tile("class", c.class),
-        tile("Section ID", c.section_id),
-        tile("played here", &hours(c.play_seconds)),
-        day(c.first_seen),
-        day(c.updated_at),
+        fact("Level", &c.level.to_string()),
+        fact("Class", c.class),
+        fact("Section ID", c.section_id),
+        fact("Time played here", &hours(c.play_seconds)),
+        fact("First seen", &day(c.first_seen)),
+        fact("Last seen", &day(c.updated_at)),
     )
 }
 
 /// The Challenge page: the fastest runs of each stage.
 fn rankings(runs: &[Ranked]) -> String {
     if runs.is_empty() {
-        return "<h2>Challenge mode</h2><p class=\"muted\">No stage has been finished here yet.</p>"
+        return "<h1>Challenge mode</h1><p class=\"muted\">No stage has been finished here yet.</p>"
             .into();
     }
-    let mut html = String::from("<h2>Challenge mode: fastest teams</h2><div class=\"cards\">");
+    let mut html = String::from(
+        "<h1>Challenge mode</h1><p class=\"muted\">The fastest teams for each stage.</p><div class=\"cards\">",
+    );
     for stage in runs.chunk_by(|a, b| a.stage == b.stage) {
         let list: String = stage
             .iter()
             .map(|r| {
                 format!(
-                    "<li><b>{}</b> {}<div class=\"muted\">{}</div></li>",
+                    "<li><b>{}</b> {}<div class=\"gc\">{}</div></li>",
                     r.time,
                     escape(&r.players.join(", ")),
                     day(r.at)
@@ -278,7 +654,7 @@ fn rankings(runs: &[Ranked]) -> String {
             })
             .collect();
         html.push_str(&format!(
-            "<div class=\"card\"><h3>{}</h3><ol>{list}</ol></div>",
+            "<div class=\"card\"><h2>{}</h2><ol>{list}</ol></div>",
             stage[0].stage
         ));
     }
@@ -292,11 +668,12 @@ async fn register(body: &[u8], ip: IpAddr, site: &Site, host: &str) -> Vec<u8> {
     };
     let name = name.trim().to_string();
     if !reserve(&site.quota, ip, site.per_ip, Instant::now()) {
-        return page(
+        return message(
             429,
             site,
             host,
-            "<p>Too many accounts from this address today. Try again tomorrow.</p>",
+            "Too many accounts",
+            "This address has made as many accounts as it can today. Try again tomorrow.",
         );
     }
     let (db, wanted) = (site.db.clone(), name.clone());
@@ -321,24 +698,14 @@ async fn register(body: &[u8], ip: IpAddr, site: &Site, host: &str) -> Vec<u8> {
                 }
                 e => {
                     warn!(error = %e, "web registration failed");
-                    page(
-                        500,
-                        site,
-                        host,
-                        "<p>Something went wrong. Try again later.</p>",
-                    )
+                    unavailable(site, host)
                 }
             };
         }
         Err(e) => {
             refund(&site.quota, ip);
             warn!(error = %e, "web registration task failed");
-            return page(
-                500,
-                site,
-                host,
-                "<p>Something went wrong. Try again later.</p>",
-            );
+            return unavailable(site, host);
         }
     };
     let shown = identity::serial_text(serial);
@@ -348,13 +715,23 @@ async fn register(body: &[u8], ip: IpAddr, site: &Site, host: &str) -> Vec<u8> {
         site,
         host,
         &format!(
-            "<p>Account <b>{}</b> is ready. In Phantasy Star Online, enter:</p>\
-             <dl><dt>Serial number</dt><dd>{shown}</dd><dt>Access key</dt><dd>{key}</dd></dl>\
-             <p><b>Write these down now.</b> The access key is stored only as a hash, so it cannot be shown again. \
-             If the game asks for a password, any will do.</p>",
-            escape(&name)
+            "<h1>Your account is ready</h1>\
+             <p class=\"note\"><b>Write these down now, {}.</b> The access key is stored only as a hash, so it cannot be \
+             shown again.</p>\
+             <dl class=\"keys\"><div class=\"card\"><dt>Serial number</dt><dd><span id=\"serial\">{shown}</span>{}</dd></div>\
+             <div class=\"card\"><dt>Access key</dt><dd><span id=\"key\">{key}</span>{}</dd></div></dl>\
+             <p>Enter both in Phantasy Star Online. If the game asks for a password, any will do.</p>\
+             <p class=\"calls\"><a class=\"button\" href=\"/connect\">How to connect</a></p>",
+            escape(&name),
+            copy_button("serial"),
+            copy_button("key")
         ),
     )
+}
+
+/// A button that `site.js` shows; it copies the text of the element with this id.
+fn copy_button(id: &str) -> String {
+    format!("<button type=\"button\" class=\"ghost small\" data-copy=\"{id}\" hidden>Copy</button>")
 }
 
 /// Count one more account for `ip`; false if it already made `per_ip` in the window.
@@ -413,19 +790,27 @@ fn form_value(body: &[u8], key: &str) -> Option<String> {
 }
 
 fn form(name: &str, error: &str) -> String {
-    let error = if error.is_empty() {
-        String::new()
+    let (invalid, error) = if error.is_empty() {
+        ("", String::new())
     } else {
-        format!("<p class=\"error\">{}</p>", escape(error))
+        (
+            " aria-invalid=\"true\" autofocus",
+            format!(
+                "<p id=\"name-error\" class=\"error\" role=\"alert\">{}</p>",
+                escape(error)
+            ),
+        )
     };
     format!(
-        "<p>Create an account to get a serial number and access key for Phantasy Star Online Episode I &amp; II \
-         Plus (GameCube).</p>{error}\
-         <form method=\"post\" action=\"/register\">\
+        "<h1>Create an account</h1>\
+         <p class=\"muted\">You get a serial number and access key for Phantasy Star Online Episode I &amp; II Plus \
+         (GameCube).</p>\
+         <form class=\"panel\" method=\"post\" action=\"/register\"><div class=\"field\">\
          <label for=\"username\">Account name</label>\
-         <input id=\"username\" name=\"username\" value=\"{}\" maxlength=\"32\" required autocomplete=\"username\">\
-         <button type=\"submit\">Create account</button></form>\
-         <p class=\"muted\">1 to 32 letters, digits or symbols, no spaces.</p>",
+         <input id=\"username\" name=\"username\" value=\"{}\" maxlength=\"32\" required autocomplete=\"username\" \
+         aria-describedby=\"name-hint name-error\"{invalid}>\
+         <p id=\"name-hint\" class=\"hint\">1 to 32 letters, digits or symbols, no spaces.</p>{error}</div>\
+         <button type=\"submit\">Create account</button></form>",
         escape(name)
     )
 }
@@ -433,6 +818,8 @@ fn form(name: &str, error: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Online,
+    Quests,
+    Items,
     Players,
     Challenge,
     Connect,
@@ -447,7 +834,7 @@ fn page(status: u16, site: &Site, host: &str, content: &str) -> Vec<u8> {
         site,
         host,
         Tab::Register,
-        &format!("<div class=\"card narrow wide\">{content}</div>"),
+        &format!("<div class=\"narrow\">{content}</div>"),
     )
 }
 
@@ -474,14 +861,19 @@ fn admin_url(bind: SocketAddr, host: &str) -> String {
     format!("http://{name}:{}/", bind.port())
 }
 
+/// Credit for the articles that quests, items and maps link to.
+const CREDITS: &str = "<footer><p>Guides are written by the communities of the \
+    <a href=\"https://wiki.pioneer2.net/\" target=\"_blank\" rel=\"noopener noreferrer\">Ephinea PSO Wiki</a> and the \
+    <a href=\"https://phantasystar.fandom.com/\" target=\"_blank\" rel=\"noopener noreferrer\">Phantasy Star Wiki</a>. \
+    Thank you! They describe other versions of the game, so drops and rewards can differ here. This server is not \
+    connected to either site.</p></footer>";
+
 fn shell(status: u16, site: &Site, host: &str, active: Tab, content: &str) -> Vec<u8> {
     let name = escape(&site.name);
     let tab = |t: Tab, href: &str, label: &str| {
-        let current = if t == active {
-            " aria-current=\"page\""
-        } else {
-            ""
-        };
+        // The Hunter's Guide is one link here; its pages have their own (`guide_head`).
+        let here = t == active || (t == Tab::Quests && active == Tab::Items);
+        let current = if here { " aria-current=\"page\"" } else { "" };
         format!("<a href=\"{href}\"{current}>{label}</a>")
     };
     let admin = site.admin.map_or(String::new(), |bind| {
@@ -490,6 +882,15 @@ fn shell(status: u16, site: &Site, host: &str, active: Tab, content: &str) -> Ve
             escape(&admin_url(bind, host))
         )
     });
+    let title = match active {
+        Tab::Quests => "Quests · ",
+        Tab::Items => "Items · ",
+        Tab::Players => "Players · ",
+        Tab::Challenge => "Challenge · ",
+        Tab::Connect => "How to connect · ",
+        Tab::Register => "Register · ",
+        Tab::Online | Tab::None => "",
+    };
     // The Online page follows the server by reloading itself (no scripts).
     let refresh = if active == Tab::Online {
         "<meta http-equiv=\"refresh\" content=\"30\">"
@@ -498,13 +899,16 @@ fn shell(status: u16, site: &Site, host: &str, active: Tab, content: &str) -> Ve
     };
     let html = format!(
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{refresh}<title>{name}</title>\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{refresh}<title>{title}{name}</title>\
          <link rel=\"icon\" href=\"/icon.png\"><link rel=\"stylesheet\" href=\"/style.css\">\
          <script src=\"/site.js\" defer></script></head><body>\
-         <header><img src=\"/icon.png\" alt=\"\" width=\"36\" height=\"36\"><h1>{name}</h1>{admin}</header>\
-         <main><nav class=\"links\">{}{}{}{}{}</nav>{content}</main></body></html>",
+         <a class=\"button skip\" href=\"#main\">Skip to content</a>\
+         <header class=\"site\"><a class=\"brand\" href=\"/\"><img src=\"/icon.png\" alt=\"\" width=\"32\" height=\"32\">{name}</a>\
+         <nav class=\"links\" aria-label=\"Pages\">{}{}{}{}{}{}</nav>{admin}</header>\
+         <main id=\"main\" class=\"page\">{content}</main>{CREDITS}</body></html>",
         tab(Tab::Online, "/", "Online"),
         tab(Tab::Players, "/players", "Players"),
+        tab(Tab::Quests, "/quests", GUIDE),
         tab(Tab::Challenge, "/challenge", "Challenge"),
         tab(Tab::Connect, "/connect", "How to connect"),
         tab(Tab::Register, "/register", "Register"),
@@ -513,7 +917,7 @@ fn shell(status: u16, site: &Site, host: &str, active: Tab, content: &str) -> Ve
         status,
         "text/html; charset=utf-8",
         "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-         form-action 'self'; \
+         font-src 'self'; form-action 'self'; \
          frame-ancestors 'none'\r\n",
         html.as_bytes(),
     )
@@ -579,10 +983,11 @@ fn connect(login: Option<SocketAddrV4>) -> String {
             };
             format!(
                 "<div class=\"code-wrap\"><pre id=\"ar-code\" class=\"card code\">{}</pre>\
-                 <button type=\"button\" class=\"ghost small copy\" data-copy=\"ar-code\" hidden>Copy</button></div>\
+                 {}</div>\
                  <p class=\"muted\">It points the game at {} instead of the original \
                  servers.</p>{port}{local}",
                 ar_code(*a.ip()).join("\n"),
+                copy_button("ar-code"),
                 a.ip()
             )
         }
@@ -592,19 +997,42 @@ fn connect(login: Option<SocketAddrV4>) -> String {
         }
     };
     format!(
-        "<div class=\"connect\"><h2>Phantasy Star Online Episode I &amp; II Plus in Dolphin</h2>\
-         <p>For the US disc (game ID <code>GPOE8P</code>). Other versions are not supported yet.</p>\
-         <ol>\
+        "<h1>How to connect</h1><section class=\"panel\"><h2>Phantasy Star Online Episode I &amp; II Plus in Dolphin</h2>\
+         <p class=\"muted\">For the US disc (game ID <code>GPOE8P</code>). Other versions are not supported yet.</p>\
+         <ol class=\"steps\">\
          <li><a href=\"/register\">Register</a> to get a serial number and access key.</li>\
          <li>In Dolphin: Config → GameCube → SP1 = <b>Broadband Adapter (HLE)</b>, and Config → General → \
          <b>Enable Cheats</b>.</li>\
          <li>Right-click the game → Properties → AR Codes → Add New, paste this code and tick it:{code}</li>\
          <li>In the game's network settings choose automatic IP, automatic DNS and no proxy, then go online.</li>\
          <li>Enter your serial number and access key. If the game asks for a password, any will do.</li>\
-         </ol>\
-         <h2>Rappy</h2>\
-         <p class=\"muted\">Rappy, our own client, is in development. Its download and setup will be here.</p></div>"
+         </ol></section>\
+         <section class=\"panel\"><h2>Rappy</h2>\
+         <p class=\"muted\">Rappy, our own client, is in development. Its download and setup will be here.</p></section>"
     )
+}
+
+/// "12-27" as "27 December".
+fn date_words(month_day: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let words = month_day.split_once('-').and_then(|(m, d)| {
+        let month = MONTHS.get(m.parse::<usize>().ok()?.checked_sub(1)?)?;
+        Some(format!("{} {month}", d.parse::<u8>().ok()?))
+    });
+    words.unwrap_or_else(|| month_day.into())
 }
 
 /// Lobby event names as shown to visitors.
@@ -626,54 +1054,65 @@ fn event_title(event: &str) -> &str {
 }
 
 /// The Online page: counts, teams and players. No addresses, guild cards or moderation details.
-fn online(s: &crate::ship::Snapshot) -> String {
+fn online(s: &Snapshot, posts: &[Post]) -> String {
     let event = s.lobbies.first().map_or("none", |l| l.event);
     let running = s.teams.iter().filter(|t| t.quest.is_some()).count();
-    let tile = |label: &str, value: String| {
-        format!(
-            "<div class=\"card stat\"><div class=\"value\">{value}</div><div class=\"muted\">{label}</div></div>"
-        )
+    let count =
+        |n: usize, what: &str| -> String { format!("{n} {what}{}", if n == 1 { "" } else { "s" }) };
+    let (headline, lead) = match s.players.len() {
+        0 => (
+            "Nobody is online right now".into(),
+            "Make an account, connect and start a team.".into(),
+        ),
+        n => (
+            format!("{} online", count(n, "player")),
+            format!(
+                "{}, {} running.",
+                count(s.teams.len(), "team"),
+                count(running, "quest")
+            ),
+        ),
     };
     let mut html = format!(
-        "<div class=\"stats\">{}{}{}{}</div>",
-        tile("players online", s.players.len().to_string()),
-        tile("teams", s.teams.len().to_string()),
-        tile("quests running", running.to_string()),
-        tile("lobby event", escape(event_title(event))),
+        "<h1>{headline}</h1><p class=\"lead\">{lead}</p>\
+         <p class=\"calls\"><a class=\"button\" href=\"/register\">Create an account</a>\
+         <a class=\"button ghost\" href=\"/connect\">How to connect</a></p>\
+         <div class=\"online\"><div>"
     );
 
-    html.push_str("<h2>Teams</h2>");
-    if s.teams.is_empty() {
-        html.push_str("<p class=\"muted\">No teams right now.</p>");
-    } else {
-        html.push_str("<div class=\"cards\">");
-        for t in &s.teams {
-            let names: Vec<String> = t
-                .players
-                .iter()
-                .filter_map(|gc| s.players.iter().find(|p| p.guild_card == *gc))
-                .map(|p| format!("<li>{}</li>", escape(&p.name)))
-                .collect();
-            let mut badges = String::new();
-            if t.locked {
-                badges.push_str("<span class=\"badge locked\">password</span>");
-            }
-            if t.solo {
-                badges.push_str("<span class=\"badge locked\">one-person</span>");
-            }
-            let quest = t.quest.as_ref().map_or(String::new(), |q| {
-                let (class, state) = if q.loading {
-                    ("loading", "loading")
-                } else {
-                    ("running", "running")
-                };
-                format!(
-                    "<div>Quest: {} <span class=\"badge {class}\">{state}</span></div>",
-                    escape(&q.name)
-                )
-            });
-            html.push_str(&format!(
-                "<div class=\"card\"><h3>{}{badges}</h3><div class=\"muted\">Episode {} · {} · {:?} · {}/4</div>\
+    if !s.players.is_empty() {
+        html.push_str("<section class=\"boxes\"><h2>Teams</h2>");
+        if s.teams.is_empty() {
+            html.push_str("<p class=\"muted\">No teams right now. Teams appear here as soon as someone makes one.</p>");
+        } else {
+            html.push_str("<div class=\"cards\">");
+            for t in &s.teams {
+                let names: Vec<String> = t
+                    .players
+                    .iter()
+                    .filter_map(|gc| s.players.iter().find(|p| p.guild_card == *gc))
+                    .map(|p| format!("<li>{}</li>", escape(&p.name)))
+                    .collect();
+                let mut badges = String::new();
+                if t.locked {
+                    badges.push_str("<span class=\"badge locked\">password</span>");
+                }
+                if t.solo {
+                    badges.push_str("<span class=\"badge locked\">one-person</span>");
+                }
+                let quest = t.quest.as_ref().map_or(String::new(), |q| {
+                    let (class, state) = if q.loading {
+                        ("loading", "loading")
+                    } else {
+                        ("running", "running")
+                    };
+                    format!(
+                        "<div>Quest: {} <span class=\"badge {class}\">{state}</span></div>",
+                        guide(&q.name, q.wiki)
+                    )
+                });
+                html.push_str(&format!(
+                "<div class=\"card\"><h3>{}{badges}</h3><div class=\"gc\">Episode {} · {} · {:?} · {}/4</div>\
                  {quest}<ul>{}</ul></div>",
                 escape(&t.name),
                 t.episode,
@@ -682,14 +1121,11 @@ fn online(s: &crate::ship::Snapshot) -> String {
                 t.players.len(),
                 names.concat()
             ));
+            }
+            html.push_str("</div>");
         }
-        html.push_str("</div>");
-    }
 
-    html.push_str("<h2>Players</h2>");
-    if s.players.is_empty() {
-        html.push_str("<p class=\"muted\">Nobody is online.</p>");
-    } else {
+        html.push_str("</section><section class=\"panel\"><h2>Players</h2>");
         html.push_str(
             "<div class=\"table-wrap\"><table><thead><tr><th>Player</th><th>Character</th><th>Where</th>\
              <th>Map</th></tr></thead><tbody>",
@@ -703,23 +1139,64 @@ fn online(s: &crate::ship::Snapshot) -> String {
                 "<tr><td>{}</td><td>{character}</td><td>{}</td><td>{}</td></tr>",
                 escape(&p.name),
                 escape(&p.place),
-                escape(p.floor.as_deref().unwrap_or(""))
+                guide(p.floor.as_deref().unwrap_or(""), p.floor_wiki)
             ));
         }
         html.push_str("</tbody></table></div>");
-    }
 
-    html.push_str("<h2>Lobbies</h2><div class=\"chips\">");
-    for l in &s.lobbies {
-        html.push_str(&format!(
-            "<span class=\"chip\">Lobby {} · {}</span>",
-            l.number, l.players
+        html.push_str("</section><section class=\"panel\"><h2>Lobbies</h2>");
+        let busy: String = s
+            .lobbies
+            .iter()
+            .filter(|l| l.players > 0)
+            .map(|l| {
+                format!(
+                    "<span class=\"chip\">Lobby {} · {}</span>",
+                    l.number, l.players
+                )
+            })
+            .collect();
+        if busy.is_empty() {
+            html.push_str("<p class=\"muted\">Every lobby is empty.</p>");
+        } else {
+            html.push_str(&format!("<div class=\"chips\">{busy}</div>"));
+        }
+        html.push_str("</section>");
+    }
+    if !posts.is_empty() {
+        html.push_str("<section class=\"panel\"><h2>News</h2><div class=\"rows\">");
+        for p in posts {
+            html.push_str(&format!(
+                "<article><div class=\"text\"><div class=\"gc\">{}</div><p class=\"post\">{}</p></div></article>",
+                day(p.at),
+                escape(&p.text)
+            ));
+        }
+        html.push_str("</div></section>");
+    }
+    if s.players.is_empty() && posts.is_empty() {
+        html.push_str(
+            "<p class=\"panel muted\">Teams and players appear here as soon as someone logs in.</p>",
+        );
+    }
+    html.push_str("</div><aside class=\"panel\">");
+    html.push_str("<h2>This server</h2><dl class=\"facts stacked\">");
+    html.push_str(&match s.drop_rates {
+        Some((drops, rares)) => fact("Drop rates", &format!("×{drops} drops, ×{rares} rares")),
+        None => fact("Drop rates", "Original, from the team leader's game"),
+    });
+    if s.quests > 0 {
+        html.push_str(&fact(
+            "Quests",
+            &format!("<a href=\"/quests\">{} to play</a>", s.quests),
         ));
     }
-    html.push_str(
-        "</div><p class=\"muted\">This page updates every 30 seconds. New here? <a href=\"/register\">Register</a> \
-         to get a serial number and access key.</p>",
-    );
+    html.push_str(&fact("Lobby event", event_title(event)));
+    if let Some((event, from)) = &s.next_event {
+        let next = format!("{} from {}", event_title(event), date_words(from));
+        html.push_str(&fact("Next event", &next));
+    }
+    html.push_str("</dl><p class=\"gc\">This page updates every 30 seconds.</p></aside></div>");
     html
 }
 
@@ -727,6 +1204,23 @@ fn online(s: &crate::ship::Snapshot) -> String {
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    #[test]
+    fn every_stat_is_explained_and_every_font_is_served() {
+        let mut mag = [0; 20];
+        mag[0] = 2;
+        let c = Character::new(&[0; rappy_protocol::gc_lobby::CHAR_DATA_LEN]);
+        let c = CharacterView::new(&c, Some(&mag), &ItemNames::default(), false);
+        let labels = c.stats.iter().map(|s| s.0);
+        let mag = c.mag.unwrap();
+        for label in labels.chain(mag.stats.iter().map(|s| s.0)) {
+            assert_ne!(stat_help(label), "", "{label}");
+        }
+        for url in STYLE.split("url(\"").skip(1) {
+            let path = url.split('"').next().unwrap();
+            assert!(http::font(path).is_some(), "{path}");
+        }
+    }
 
     #[test]
     fn form_values() {
@@ -773,11 +1267,12 @@ mod tests {
         )
     }
 
-    /// The text of the `<dd>` after `label`.
+    /// The value shown after `label`.
     fn shown<'a>(page: &'a str, label: &str) -> &'a str {
         let rest = &page[page.find(label).unwrap()..];
-        let rest = &rest[rest.find("<dd>").unwrap() + 4..];
-        &rest[..rest.find("</dd>").unwrap()]
+        let rest = &rest[rest.find("<span id=").unwrap()..];
+        let rest = &rest[rest.find('>').unwrap() + 1..];
+        &rest[..rest.find("</span>").unwrap()]
     }
 
     #[test]
@@ -863,7 +1358,7 @@ mod tests {
 
     #[test]
     fn the_online_page_shows_names_not_addresses() {
-        use crate::ship::{LobbyView, PlayerView, QuestView, TeamView};
+        use crate::ship::{LobbyView, TeamView};
         let player = |gc, name: &str, place: &str| PlayerView {
             guild_card: gc,
             name: name.into(),
@@ -871,6 +1366,7 @@ mod tests {
             place: place.into(),
             team: Some(1),
             floor: Some("Forest 1".into()),
+            floor_wiki: wiki::area("Forest 1"),
             level: Some(20),
             class: Some("HUmar".into()),
             section_id: None,
@@ -878,7 +1374,7 @@ mod tests {
             meseta: Some(5),
             item_warnings: 3,
         };
-        let s = crate::ship::Snapshot {
+        let s = Snapshot {
             server: "Rappy".into(),
             players: vec![
                 player(42_000_001, "<Ash>", "Hunters"),
@@ -902,6 +1398,7 @@ mod tests {
                     number: 1,
                     name: "Magnitude of Metal".into(),
                     category: "x".into(),
+                    wiki: Some("https://example.org/?a&b"),
                     loading: false,
                 }),
             }],
@@ -912,8 +1409,51 @@ mod tests {
             }],
             item_warnings: vec![],
             item_enforce: false,
+            quests: 3,
+            drop_rates: Some((1.5, 2.0)),
+            next_event: Some(("newyear", "12-27".into())),
         };
-        let html = online(&s);
+        let post = Post {
+            id: 1,
+            at: 0,
+            text: "<b>Hi".into(),
+        };
+        let html = online(&s, &[post]);
+        let now = playing_in(&s);
+        assert_eq!(
+            now[&(42_000_002, "Bea".into())].as_ref().unwrap().name,
+            "Magnitude of Metal"
+        );
+        let c = |id, name: &str| Summary {
+            id,
+            account_id: 42_000_000 + id,
+            serial: 9,
+            name: name.into(),
+            class: "HUmar",
+            section_id: "Viridia",
+            level: 20,
+            first_seen: 0,
+            updated_at: 0,
+            play_seconds: 0,
+            challenge: vec![],
+        };
+        let link = "href=\"https://example.org/?a&amp;b\"";
+        let list = players(&[c(2, "Bea"), c(3, "Bea"), c(2, "Other")], &now);
+        assert_eq!(
+            list.matches(link).count(),
+            1,
+            "only the character that plays: {list}"
+        );
+        assert_eq!(list.matches(">online<").count(), 1);
+        let page = profile(&c(2, "Bea"), now.get(&key(&c(2, "Bea"))), "");
+        assert!(page.contains(link) && page.contains(">online<"), "{page}");
+        assert!(
+            html.contains("×1.5 drops, ×2 rares") && html.contains("New Year from 27 December")
+        );
+        assert!(
+            html.contains("&lt;b&gt;Hi") && html.contains("href=\"https://example.org/?a&amp;b\"")
+        );
+        assert!(html.contains("/w/Forest_1\""), "{html}");
         assert!(
             html.contains("&lt;Ash&gt;") && !html.contains("<Ash>"),
             "names are escaped"
@@ -955,7 +1495,7 @@ mod tests {
         let home = request(addr, "GET / HTTP/1.1\r\nHost: rappy.test:8080\r\n\r\n").await;
         assert!(home.starts_with("HTTP/1.1 200 ") && home.contains("Rappy &lt;test&gt;"));
         assert!(home.contains("Content-Security-Policy: default-src 'none'"));
-        assert!(home.contains("Nobody is online.") && home.contains("players online"));
+        assert!(home.contains("Nobody is online") && home.contains("How to connect"));
         assert!(
             home.contains("href=\"http://rappy.test:8090/\">Admin console"),
             "{home}"
@@ -967,6 +1507,14 @@ mod tests {
         );
         let style = request(addr, "GET /style.css HTTP/1.1\r\n\r\n").await;
         assert!(style.starts_with("HTTP/1.1 200 ") && style.contains("--purple"));
+        for (path, text) in [("/quests", "no quests yet"), ("/items", "no item list yet")] {
+            let page = request(addr, &format!("GET {path} HTTP/1.1\r\n\r\n")).await;
+            assert!(
+                page.starts_with("HTTP/1.1 200 ") && page.contains(text),
+                "{page}"
+            );
+            assert!(page.contains("Ephinea PSO Wiki"), "credited on every page");
+        }
         let script = request(addr, "GET /site.js HTTP/1.1\r\n\r\n").await;
         assert!(script.starts_with("HTTP/1.1 200 ") && script.contains("data-copy"));
 
@@ -993,6 +1541,21 @@ mod tests {
             };
             let mut data = vec![0u8; characters::STORED_LEN];
             data[0x370..0x377].copy_from_slice(b"\tE<Ash>");
+            // Wears a Saber +9 and a level 5 mag; carries a shield.
+            data[0] = 3;
+            for (slot, (flags, item)) in [
+                (0x4C, [0, 1, 0, 9, 0, 0]),
+                (0x44, [1, 2, 0, 0, 0, 0]),
+                (0x4C, [2, 0, 5, 0, 0xF4, 1]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let at = 4 + slot * 0x1C;
+                data[at + 4] = flags;
+                data[at + 8..at + 14].copy_from_slice(&item);
+            }
+            data[0x34C] = 35; // ATP
             characters::save_gc_character(&conn, &src, &data).unwrap();
             let run = challenge::Run {
                 stage: 51,
@@ -1009,7 +1572,17 @@ mod tests {
             "{list}"
         );
         assert!(!list.contains("Ragol") && !list.contains(&serial.to_string()));
-        assert!(request(addr, &get("/player/1")).await.contains("HUmar"));
+        let page = request(addr, &get("/player/1")).await;
+        for part in [
+            "HUmar",
+            "<dt>ATP</dt><dd>35</dd>",
+            "Saber · +9",
+            "Level 5 · Red · adds +5 DFP",
+            "<dt>DEF</dt><dd>5.00</dd>",
+        ] {
+            assert!(page.contains(part), "{part}: {page}");
+        }
+        assert!(!page.contains("Shield"), "carried, not worn: {page}");
         assert!(
             request(addr, &get("/player/9"))
                 .await

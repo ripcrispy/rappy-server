@@ -51,7 +51,7 @@ mod tray {
         /// (menu status line, tooltip of at most 127 characters).
         fn describe(&self) -> (String, String) {
             match self {
-                Status::Starting => ("Starting...".into(), "Rappy server: starting".into()),
+                Status::Starting => ("Starting...".into(), "rappy-server: starting".into()),
                 Status::Running(ship) => {
                     let n = ship
                         .lock()
@@ -64,12 +64,12 @@ mod tray {
                     };
                     (
                         format!("Running: {players} online"),
-                        format!("Rappy server: {players} online"),
+                        format!("rappy-server: {players} online"),
                     )
                 }
                 Status::Stopped(why) => (
                     format!("Stopped: {why} (see the console)"),
-                    "Rappy server: stopped".into(),
+                    "rappy-server: stopped".into(),
                 ),
             }
         }
@@ -190,7 +190,7 @@ mod tray {
         actions: &mpsc::Sender<Action>,
         stop: &Arc<watch::Sender<bool>>,
     ) -> Result<TrayItem, tray_item::TIError> {
-        let mut tray = TrayItem::new("Rappy server", IconSource::Resource(ICON))?;
+        let mut tray = TrayItem::new("rappy-server", IconSource::Resource(ICON))?;
         let id = tray.inner_mut().add_label_with_id("Starting...")?;
         debug_assert_eq!(id, STATUS_ID);
         tray.inner_mut().add_separator()?;
@@ -291,7 +291,7 @@ mod tray {
     fn open_console(log: &Path) {
         let path = quote(&log.display().to_string());
         open_powershell(
-            "Rappy server console",
+            "rappy-server console",
             &format!("Get-Content -LiteralPath {path} -Wait -Tail 200"),
         );
     }
@@ -303,7 +303,7 @@ mod tray {
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_default();
-        open_powershell("Rappy admin prompt", &admin_script(&dir, config));
+        open_powershell("rappy-server admin prompt", &admin_script(&dir, config));
     }
 
     /// The prompt's setup: `rs` and a short list of common commands.
@@ -314,7 +314,7 @@ mod tray {
             quote(&config.display().to_string()),
         );
         let help = [
-            "Rappy admin prompt: rs runs rappy-server.exe with this server's config.",
+            "rappy-server admin prompt: rs runs rappy-server.exe with this server's config.",
             "  rs account add <name>",
             "  '<access key>' | rs gc-license add --account <name> --serial 12-3456-7890",
             "  rs moderation kick --account <name>    (also ban, mute, ip-ban, set-role, audit)",
@@ -392,7 +392,7 @@ mod tray {
                 "{text}{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            assert!(text.contains("Rappy admin prompt"), "{text}");
+            assert!(text.contains("rappy-server admin prompt"), "{text}");
             // PowerShell expands a short temp path (C:\Users\RUNNER~1), so compare only the end of it.
             let folder = Path::new(dir.path().file_name().unwrap()).join("Rappy's server");
             assert!(

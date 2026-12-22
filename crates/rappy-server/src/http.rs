@@ -127,10 +127,26 @@ pub fn reason(status: u16) -> &'static str {
     }
 }
 
+/// The fonts both sites use (SIL Open Font License, see `LICENSES/`). Browsers keep them for a week, so a changed
+/// font needs a new file name.
+pub fn font(path: &str) -> Option<Vec<u8>> {
+    let body: &[u8] = match path {
+        "/fonts/michroma.woff2" => include_bytes!("../assets/fonts/michroma.woff2"),
+        "/fonts/orbitron.woff2" => include_bytes!("../assets/fonts/orbitron.woff2"),
+        "/fonts/oxanium.woff2" => include_bytes!("../assets/fonts/oxanium.woff2"),
+        _ => return None,
+    };
+    Some(response(200, "font/woff2", "", body))
+}
+
 /// A complete response with the common safety headers; `extra` is more header lines, each ending in CRLF.
 pub fn response(status: u16, content_type: &str, extra: &str, body: &[u8]) -> Vec<u8> {
+    let cache = match content_type {
+        "font/woff2" => "public, max-age=604800",
+        _ => "no-store",
+    };
     let mut out = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
+        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\n\
          Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n{extra}Connection: close\r\n\r\n",
         reason(status),
         body.len()

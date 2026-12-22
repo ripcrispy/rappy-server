@@ -123,6 +123,13 @@ pub fn inventory_items(c: &CharData) -> Vec<[u8; 0x14]> {
         .collect()
 }
 
+/// What the character wears (item flag 8 = equipped: newserv `PlayerInventoryItem`), as places in `inventory_items`.
+pub fn equipped(c: &CharData) -> Vec<usize> {
+    (0..usize::from(c[0]).min(MAX_ITEMS))
+        .filter(|slot| c[ITEMS_AT + slot * ITEM_LEN + 4] & 8 != 0)
+        .collect()
+}
+
 /// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
 pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     let n = c[0];
@@ -212,6 +219,15 @@ mod tests {
         assert_eq!(challenge_time(0x00FF_00FF ^ 754), Some(754));
         assert_eq!(challenge_time(0), None);
         assert_eq!(challenge_time(0x0007_0007 ^ 754), None, "three mask bits");
+    }
+
+    #[test]
+    fn equipped_items_are_found() {
+        let mut c = sample(); // two items
+        c[ITEMS_AT + 4] = 0x44;
+        c[ITEMS_AT + ITEM_LEN + 4] = 0x4C;
+        c[ITEMS_AT + 2 * ITEM_LEN + 4] = 0x4C; // no such item
+        assert_eq!(equipped(&c), [1]);
     }
 
     #[test]

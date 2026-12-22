@@ -121,6 +121,11 @@
 - Public pages show character names, levels and times, never account names, serials, guild cards or addresses.
   Suspended and banned accounts are left out.
 
+## Links to other sites (2026-12-22)
+- Quest, item and map links come only from a list compiled into the program, never from content, players or the wikis.
+  They open in a new tab without a referrer. The server itself never contacts those sites.
+- News is plain text written by the admin and is shown as text, never as HTML.
+
 ## Not yet implemented
 Per-account lockout; creating accounts and licences in the audit log (suspending and replacing keys in the web console
 are audited).

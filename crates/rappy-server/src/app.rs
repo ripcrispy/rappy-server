@@ -17,6 +17,9 @@ const RELOAD_CHECK_PERIOD: Duration = Duration::from_secs(10);
 /// How often the event schedule checks the date (a change applies within this time of UTC midnight).
 const EVENT_CHECK_PERIOD: Duration = Duration::from_secs(600);
 
+/// How often the server checks whether an automatic backup is due.
+const BACKUP_CHECK_PERIOD: Duration = Duration::from_secs(600);
+
 pub fn run(
     cfg: &Config,
     config_path: &Path,
@@ -139,6 +142,11 @@ async fn serve(
         RELOAD_CHECK_PERIOD,
     ));
     tokio::spawn(events::run(ship.clone(), EVENT_CHECK_PERIOD));
+    tokio::spawn(backup::automatic(
+        config_path.to_path_buf(),
+        data_dir.to_path_buf(),
+        BACKUP_CHECK_PERIOD,
+    ));
     on_start(ship.clone());
     // Bans, kicks and mutes made with `rappy-server moderation …` reach online players within this period.
     tokio::spawn(moderation::enforce(

@@ -9,7 +9,9 @@ mod choice_search;
 mod drops;
 mod join_quest;
 mod quest_play;
-pub use admin_view::{ItemView, LobbyView, PlayerView, QuestView, Snapshot, TeamView, floor_name};
+pub use admin_view::{
+    CharacterView, ItemView, LobbyView, PlayerView, QuestView, Snapshot, TeamView, floor_name,
+};
 pub use quest_play::{Download, download_chunk, start_download};
 mod trade;
 
@@ -168,9 +170,13 @@ impl Game {
     fn enter(&mut self, m: Member, creator: bool) -> u8 {
         let inventory = gc_char::inventory_items(&m.char_data);
         let meseta = gc_char::meseta(&m.char_data);
+        let character = crate::growth::Character::new(&m.char_data);
+        let mut worn = gc_char::equipped(&m.char_data).into_iter();
+        let mag = worn.find(|&at| inventory[at][0] == 2);
         let id = self.slots.insert(m);
         self.items.join(id, inventory, creator);
         self.items.set_meseta(id, meseta);
+        self.items.set_character(id, character, mag);
         id
     }
 }
@@ -305,6 +311,8 @@ pub struct Ship {
     pub quests: Arc<QuestIndex>,
     /// Item names (`game_data`, once imported); empty otherwise.
     pub item_names: Arc<crate::game_data::ItemNames>,
+    /// Level and mag tables (`growth`), once imported.
+    pub growth: Option<Arc<crate::growth::Growth>>,
     /// `[items] enforce`: drop item commands that do not add up instead of only logging them.
     pub item_enforce: bool,
     /// Imported map files and drop tables (`map`, `loot`).
@@ -312,6 +320,10 @@ pub struct Ship {
     pub drop_tables: Option<crate::loot::DropTables>,
     /// `[drops]`.
     pub drops: crate::config::DropsConfig,
+    /// What is wrong or missing in the loaded content, for the console's dashboard (`reload::apply`).
+    pub content_problems: Vec<String>,
+    /// Why the last reload failed; None once one works.
+    pub reload_problem: Option<String>,
     dice: crate::loot::Dice,
     /// Challenge stages finished since the connection task last saved them (`take_finished_stages`).
     finished_stages: Vec<crate::challenge::Run>,
@@ -332,6 +344,8 @@ impl Default for Ship {
 impl Ship {
     pub fn new(name: &[u8]) -> Self {
         Self {
+            content_problems: Vec::new(),
+            reload_problem: None,
             name: name.to_vec(),
             lobbies: (0..LOBBY_COUNT)
                 .map(|_| Slots::new(MAX_LOBBY_PLAYERS))
@@ -356,6 +370,7 @@ impl Ship {
             // Without OS randomness the drops are predictable, but the game goes on.
             dice: crate::loot::Dice::new(getrandom::u64().unwrap_or_default()),
             item_names: Arc::default(),
+            growth: None,
             item_log: std::collections::VecDeque::new(),
         }
     }
@@ -1006,6 +1021,7 @@ impl Ship {
             quest_flags: BTreeMap::new(),
             player_syncs: Default::default(),
         };
+        game.items.growth = self.growth.clone();
         game.map = self.free_play_map(&game);
         let id = game.enter(m, true);
         game.loading[id as usize] = true;

@@ -10,11 +10,12 @@ use crate::config::Config;
 use crate::console::{self, Context};
 use crate::http::{self, Request};
 use crate::log_hub::hub;
+use crate::{backup, moderation, news};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -31,13 +32,18 @@ const LOGIN_BURST: u32 = 5;
 const LOGIN_WAIT: Duration = Duration::from_secs(30);
 const LOG_PING: Duration = Duration::from_secs(15);
 
-const PAGE: &str = include_str!("../assets/console.html");
+/// The page with the item pictures it shares with the public site.
+static PAGE: LazyLock<String> = LazyLock::new(|| {
+    include_str!("../assets/console.html")
+        .replace("<!--icons-->", include_str!("../assets/icons.html"))
+});
 const SCRIPT: &str = include_str!("../assets/console.js");
 const STYLE: &str = include_str!("../assets/console.css");
 const ICON: &[u8] = include_bytes!("../assets/rappy-server.png");
 
 struct Site {
     ctx: Context,
+    started: Instant,
     /// Session token -> expiry.
     sessions: Mutex<HashMap<String, Instant>>,
     /// Wrong passwords per address: (count, last failure).
@@ -47,6 +53,7 @@ struct Site {
 pub async fn serve(listener: TcpListener, ctx: Context) {
     let site = Arc::new(Site {
         ctx,
+        started: Instant::now(),
         sessions: Mutex::default(),
         failures: Mutex::default(),
     });
@@ -139,7 +146,7 @@ fn same_origin_json(req: &Request) -> bool {
 
 async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
     let page_policy = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
-                       connect-src 'self'; img-src 'self'; form-action 'none'; frame-ancestors 'none'; \
+                       connect-src 'self'; img-src 'self'; font-src 'self'; form-action 'none'; frame-ancestors 'none'; \
                        base-uri 'none'\r\n";
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => {
@@ -157,6 +164,9 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             return http::response(200, "text/css; charset=utf-8", "", STYLE.as_bytes());
         }
         ("GET", "/icon.png") => return http::response(200, "image/png", "", ICON),
+        ("GET", path) if path.starts_with("/fonts/") => {
+            return http::font(path).unwrap_or_else(|| error(404, "not found"));
+        }
         _ => {}
     }
     if req.method == "POST" && !same_origin_json(&req) {
@@ -215,20 +225,64 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             let Ok(search) = serde_json::from_slice::<Search>(&req.body) else {
                 return error(400, "expected {\"query\": \"...\"}");
             };
-            let db = site.ctx.db.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-                crate::identity::search_accounts(&conn, &search.query)
-            })
-            .await;
-            match found {
-                Ok(Ok(accounts)) => json_response(
+            let found = blocking(site, move |conn| {
+                crate::identity::search_accounts(conn, &search.query).map_err(|e| e.to_string())
+            });
+            match found.await {
+                Ok(accounts) => json_response(
                     200,
                     &json!({ "accounts": accounts, "max": crate::identity::SEARCH_MAX }),
                     "",
                 ),
-                Ok(Err(e)) => error(500, &format!("database error: {e}")),
-                Err(e) => error(500, &format!("failed: {e}")),
+                Err(e) => error(500, &e),
+            }
+        }
+        ("GET", "/api/dashboard") => dashboard(site).await,
+        ("GET", "/api/moderation") => {
+            let read = blocking(site, |conn| {
+                let e = |e: rusqlite::Error| e.to_string();
+                let ip_bans: Vec<_> = moderation::active_ip_bans(conn)
+                    .map_err(e)?
+                    .iter()
+                    .map(|b| json!({ "network": b.network.to_string(), "until": b.until, "reason": b.reason }))
+                    .collect();
+                Ok(json!({
+                    "accounts": moderation::restricted(conn).map_err(e)?,
+                    "ip_bans": ip_bans,
+                    "audit": moderation::audit_log(conn, AUDIT_SHOWN).map_err(e)?,
+                }))
+            });
+            read.await
+                .map_or_else(|e| error(500, &e), |v| json_response(200, &v, ""))
+        }
+        ("POST", "/api/news") => {
+            #[derive(Deserialize)]
+            struct News {
+                text: String,
+            }
+            let Ok(news) = serde_json::from_slice::<News>(&req.body) else {
+                return error(400, "expected {\"text\": \"...\"}");
+            };
+            match blocking(site, move |conn| news::add(conn, &news.text)).await {
+                Ok(()) => json_response(200, &json!({}), ""),
+                Err(e) => error(400, &e),
+            }
+        }
+        ("POST", "/api/news/delete") => {
+            #[derive(Deserialize)]
+            struct Delete {
+                id: i64,
+            }
+            let Ok(delete) = serde_json::from_slice::<Delete>(&req.body) else {
+                return error(400, "expected {\"id\": 1}");
+            };
+            let done = blocking(site, move |conn| {
+                news::delete(conn, delete.id).map_err(|e| e.to_string())
+            });
+            match done.await {
+                Ok(true) => json_response(200, &json!({}), ""),
+                Ok(false) => error(404, "no such news post"),
+                Err(e) => error(500, &e),
             }
         }
         ("GET", path) if path.starts_with("/api/inventory/") => {
@@ -236,14 +290,12 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             let Ok(gc) = gc else {
                 return error(400, "expected /api/inventory/<guild card>");
             };
-            match site
-                .ctx
-                .ship
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .player_inventory(gc)
-            {
-                Ok(items) => json_response(200, &json!({ "items": items }), ""),
+            let ship = site.ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+            match ship.player_inventory(gc) {
+                Ok(items) => {
+                    let character = ship.player_character(gc);
+                    json_response(200, &json!({ "items": items, "character": character }), "")
+                }
                 Err(e) => json_response(200, &json!({ "items": [], "note": e }), ""),
             }
         }
@@ -281,6 +333,94 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
         ("POST", "/api/config") => save_config(&req, site),
         _ => error(404, "not found"),
     }
+}
+
+/// Moderation actions listed on the Moderation tab.
+const AUDIT_SHOWN: u32 = 100;
+/// News posts and log problems on the dashboard.
+const NEWS_SHOWN: u32 = 20;
+const LOG_PROBLEMS_SHOWN: usize = 10;
+
+/// Use the database off the async runtime.
+async fn blocking<T: Send + 'static>(
+    site: &Site,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let db = site.ctx.db.clone();
+    tokio::task::spawn_blocking(move || f(&db.lock().unwrap_or_else(|e| e.into_inner())))
+        .await
+        .unwrap_or_else(|e| Err(format!("failed: {e}")))
+}
+
+/// The server at a glance: uptime, counts, problems, backups and news.
+async fn dashboard(site: &Site) -> Vec<u8> {
+    let (quests, mut problems) = {
+        let ship = site.ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+        let reload = ship.reload_problem.iter();
+        let mut problems: Vec<String> = reload
+            .map(|e| format!("The last change to the config or quests was not loaded: {e}"))
+            .collect();
+        problems.extend(ship.content_problems.iter().cloned());
+        (ship.quests.len(), problems)
+    };
+    // The file, not the running settings: automatic backups read it again at every check.
+    let settings = Config::load(&site.ctx.config_path)
+        .map(|c| c.backups)
+        .unwrap_or_default();
+    let log = hub().recent();
+    let log: Vec<&String> = log
+        .iter()
+        .rev()
+        .filter(|l| l.contains(" WARN ") || l.contains("ERROR "))
+        .take(LOG_PROBLEMS_SHOWN)
+        .collect();
+    let data_dir = site.ctx.data_dir.clone();
+    let read = blocking(site, move |conn| {
+        let e = |e: rusqlite::Error| e.to_string();
+        let count = |table: &str| {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(e)
+        };
+        let news = news::latest(conn, NEWS_SHOWN).map_err(e)?;
+        Ok((count("accounts")?, count("gc_characters")?, news))
+    });
+    let (accounts, characters, news) = match read.await {
+        Ok(x) => x,
+        Err(e) => return error(500, &e),
+    };
+    let backups =
+        tokio::task::spawn_blocking(move || backup::list(&data_dir).map_err(|e| e.to_string()))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(|e| {
+                problems.push(format!("Backups cannot be listed: {e}"));
+                Vec::new()
+            });
+    let backups: Vec<_> = backups
+        .iter()
+        .rev()
+        .map(|b| json!({ "name": b.name(), "bytes": b.bytes, "at": b.at }))
+        .collect();
+    json_response(
+        200,
+        &json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptime": site.started.elapsed().as_secs(),
+            "quests": quests,
+            "accounts": accounts,
+            "characters": characters,
+            "problems": problems,
+            "log": log,
+            "backups": backups,
+            "backup_hours": settings.every_hours,
+            "backup_keep": settings.keep,
+            "news": news,
+            "news_max": news::TEXT_MAX,
+        }),
+        "",
+    )
 }
 
 async fn login(req: &Request, ip: IpAddr, site: &Site) -> Vec<u8> {
@@ -534,6 +674,36 @@ mod tests {
         )
         .await;
         assert!(out.contains("account bob created"), "{out}");
+        let (_, _, made) = request(
+            addr,
+            post("/api/news", r#"{"text":"Hello\nthere"}"#, &cookie, origin),
+        )
+        .await;
+        assert_eq!(made, "{}");
+        let empty = post("/api/news", r#"{"text":" "}"#, &cookie, origin);
+        assert_eq!(request(addr, empty).await.0, 400);
+        let (_, _, dash) = request(addr, get("/api/dashboard", &cookie)).await;
+        assert!(
+            dash.contains(r#""accounts":1"#) && dash.contains(r"Hello\nthere"),
+            "{dash}"
+        );
+        for path in ["/api/dashboard", "/api/moderation"] {
+            assert_eq!(request(addr, get(path, "")).await.0, 401);
+        }
+        let drop = || post("/api/news/delete", r#"{"id":1}"#, &cookie, origin);
+        assert_eq!(request(addr, drop()).await.0, 200);
+        assert_eq!(request(addr, drop()).await.0, 404);
+        for line in ["ban bob 5 spam", "ipban 203.0.113.0/24"] {
+            let body = format!(r#"{{"line":"{line}"}}"#);
+            request(addr, post("/api/command", &body, &cookie, origin)).await;
+        }
+        let (_, _, held) = request(addr, get("/api/moderation", &cookie)).await;
+        assert!(
+            held.contains(r#""ban_reason":"spam""#)
+                && held.contains("203.0.113.0/24")
+                && held.contains(r#""action":"ip-ban""#),
+            "{held}"
+        );
         let find = |q: &str, cookie: &str| {
             let body = format!(r#"{{"query":"{q}"}}"#);
             request(addr, post("/api/accounts", &body, cookie, origin))

@@ -164,7 +164,11 @@ pub async fn run(ctx: &Context, line: &str) -> String {
                 );
                 Ok(format!("reloaded ({n} quests)"))
             }
-            Err(e) => Err(format!("not reloaded: {e}")),
+            Err(e) => {
+                let mut ship = ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+                ship.reload_problem = Some(e.clone());
+                Err(format!("not reloaded: {e}"))
+            }
         },
         "backup" => {
             let db_path = ctx.data_dir.join("rappy.sqlite3");

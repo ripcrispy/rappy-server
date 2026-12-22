@@ -10,14 +10,19 @@
 //! a shop paid. Certain is only that nobody carries more than 999,999; handing out more than the player brought,
 //! received and could have had in a full bank is reported but never blocked.
 //!
-//! shortcut: not tracked is what using items or feeding mags does to item data (only that they are consumed), and
-//! nothing is in Challenge and battle quests, which hand out their own equipment (newserv has it from templates).
+//! What level-ups, materials and mag feeding change is followed too, for the console (`growth`).
+//!
+//! shortcut: not tracked is what other used items do to item data (only that they are consumed), and nothing is in
+//! Challenge and battle quests, which hand out their own equipment (newserv has it from templates).
 //! Stack limits are newserv's GC defaults.
 
+use crate::growth::{Character, Growth};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub type Item = [u8; 0x14];
 
+const MAG: u8 = 2;
 const TOOL: u8 = 3;
 const MESETA: u8 = 4;
 /// Most Meseta a player can carry, and a bank can hold.
@@ -139,6 +144,9 @@ pub struct Tracker {
     floor: HashMap<u32, FloorItem>,
     inventories: [Option<Vec<Item>>; 4],
     purses: [Purse; 4],
+    characters: [Option<Character>; 4],
+    /// What level-ups and feeding do; None without the imported tables.
+    pub growth: Option<Arc<Growth>>,
     next_id: [u32; 4],
     next_server_id: u32,
     /// The running quest hands out its own equipment: nothing is tracked.
@@ -153,6 +161,8 @@ impl Default for Tracker {
             floor: HashMap::new(),
             inventories: Default::default(),
             purses: Default::default(),
+            characters: Default::default(),
+            growth: None,
             next_id: std::array::from_fn(|c| 0x0001_0000 + ((c as u32) << 21)),
             next_server_id: SERVER_IDS,
             paused: false,
@@ -201,6 +211,29 @@ impl Tracker {
         self.inventories[c] = Some(items);
     }
 
+    /// The character a player entered with; `mag` is the place of its equipped mag in the inventory.
+    pub fn set_character(&mut self, client: u8, mut character: Character, mag: Option<usize>) {
+        let inventory = self.inventory(client).unwrap_or_default();
+        character.mag = mag.and_then(|at| inventory.get(at)).map(item_id);
+        if let Some(c) = self.characters.get_mut(usize::from(client)) {
+            *c = Some(character);
+        }
+    }
+
+    pub fn character(&self, client: u8) -> Option<&Character> {
+        self.characters.get(usize::from(client))?.as_ref()
+    }
+
+    /// The mag a player wears.
+    pub fn mag(&self, client: u8) -> Option<&Item> {
+        let id = self.character(client)?.mag?;
+        self.inventory(client)?.iter().find(|i| item_id(i) == id)
+    }
+
+    fn character_mut(&mut self, client: u8) -> Option<&mut Character> {
+        self.characters.get_mut(usize::from(client))?.as_mut()
+    }
+
     /// The Meseta a player entered with.
     pub fn set_meseta(&mut self, client: u8, amount: u32) {
         if let Some(p) = self.purses.get_mut(usize::from(client)) {
@@ -228,6 +261,9 @@ impl Tracker {
     pub fn leave(&mut self, client: u8) {
         if let Some(inv) = self.inventories.get_mut(usize::from(client)) {
             *inv = None;
+        }
+        if let Some(c) = self.characters.get_mut(usize::from(client)) {
+            *c = None;
         }
     }
 
@@ -397,20 +433,52 @@ impl Tracker {
         match sub[0] {
             // Equip, unequip: the item must be the player's.
             0x25 | 0x26 => {
-                self.position(sender, u32_at(sub, 4).ok_or_else(short)?)?;
+                let id = u32_at(sub, 4).ok_or_else(short)?;
+                let at = self.position(sender, id)?;
+                if self.inv(sender)?[at][0] == MAG
+                    && let Some(c) = self.character_mut(sender)
+                {
+                    if sub[0] == 0x25 {
+                        c.mag = Some(id);
+                    } else if c.mag == Some(id) {
+                        c.mag = None;
+                    }
+                }
             }
             // Use: a tool is used up (one of a stack); other items stay (their changed data is not tracked).
             0x27 => {
                 let id = u32_at(sub, 4).ok_or_else(short)?;
                 let at = self.position(sender, id)?;
                 if self.inv(sender)?[at][0] == TOOL {
-                    self.take(sender, id, 1)?;
+                    let used = self.take(sender, id, 1)?;
+                    if let Some(c) = self.character_mut(sender) {
+                        c.use_material(&used);
+                    }
                 }
             }
             // Feed a mag: the mag must be there; one of the fed item is used up.
             0x28 => {
-                self.position(sender, u32_at(sub, 4).ok_or_else(short)?)?;
-                self.take(sender, u32_at(sub, 8).ok_or_else(short)?, 1)?;
+                let mag = u32_at(sub, 4).ok_or_else(short)?;
+                self.position(sender, mag)?;
+                let fed = self.take(sender, u32_at(sub, 8).ok_or_else(short)?, 1)?;
+                if let Some(growth) = self.growth.clone()
+                    && let Some((class, section_id)) =
+                        self.character(sender).map(|c| (c.class, c.section_id))
+                {
+                    // Taking the fed item may have moved the mag.
+                    let at = self.position(sender, mag)?;
+                    let mag = &mut self.inv(sender)?[at];
+                    if mag[0] == MAG {
+                        growth.feed(mag, &fed, class, section_id);
+                    }
+                }
+            }
+            // Level up.
+            0x30 => {
+                let level = u16_at(sub, 0x10).ok_or_else(short)?;
+                if let (Some(growth), Some(c)) = (self.growth.clone(), self.character_mut(sender)) {
+                    growth.level_up(c, level);
+                }
             }
             // Delete (sold, traded away, split off): 0xFFFFFFFF is Meseta.
             0x29 => {
@@ -546,6 +614,49 @@ mod tests {
         assert_eq!(t.next_id[1], B, "a joiner's are not (newserv)");
         t.seen(B + 7);
         assert_eq!(t.next_id[1], B + 8);
+    }
+
+    #[test]
+    fn a_character_and_its_mag_are_followed() {
+        use crate::growth::{ATP, tests as g};
+        let mut t = Tracker {
+            growth: Some(Arc::new(g::growth())),
+            ..Tracker::default()
+        };
+        // Monomates before the mag, so feeding the last one moves the mag.
+        let mag = g::mag(0, [500, 0, 0, 0]);
+        t.join(0, vec![tool(0, 1), mag, mag], true);
+        t.set_character(0, g::character(), Some(1));
+        let mag_id = A + 1;
+        t.apply(
+            0,
+            true,
+            &sub(
+                0x28,
+                3,
+                0,
+                &[(4, &mag_id.to_le_bytes()), (8, &A.to_le_bytes())],
+            ),
+        )
+        .unwrap();
+        let worn = t.mag(0).unwrap();
+        assert_eq!((item_id(worn), &worn[4..8]), (mag_id, &[249, 1, 40, 0][..]));
+        // Another mag on, then off.
+        let other = (A + 2).to_le_bytes();
+        t.apply(0, true, &sub(0x25, 3, 0, &[(4, &other)])).unwrap();
+        assert_eq!(t.mag(0).map(item_id), Some(A + 2));
+        t.apply(0, true, &sub(0x26, 3, 0, &[(4, &mag_id.to_le_bytes())]))
+            .unwrap();
+        assert!(t.mag(0).is_some(), "that was the other one");
+        t.apply(0, true, &sub(0x26, 3, 0, &[(4, &other)])).unwrap();
+        assert!(t.mag(0).is_none());
+        // Level 2 (1 on the wire).
+        t.apply(0, true, &sub(0x30, 5, 0, &[(0x10, &[1, 0])]))
+            .unwrap();
+        let c = t.character(0).unwrap();
+        assert_eq!((c.level, c.stats[ATP]), (1, 42));
+        t.leave(0);
+        assert!(t.character(0).is_none());
     }
 
     #[test]
