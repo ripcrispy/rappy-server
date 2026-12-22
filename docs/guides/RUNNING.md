@@ -20,7 +20,7 @@ cargo build --release
 ## Make a release
 
 1. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit and push.
-2. Tag it: `git tag v0.2.0`, then `git push origin v0.2.0`.
+2. Tag it: `git tag v0.3.0`, then `git push origin v0.3.0`.
 
 GitHub Actions tests and builds the Windows and Linux packages and publishes them with their SHA-256 hashes. A tag that
 doesn't match the version stops the release.
