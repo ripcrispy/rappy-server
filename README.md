@@ -40,6 +40,17 @@
 
 Progress details: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
+## System requirements
+
+| | Needs |
+|---|---|
+| Windows | 64-bit Windows 10 or 11 |
+| Linux | 64-bit (x86_64) with systemd: Ubuntu 22.04, Debian 12 or newer |
+| Memory | 100 MB free |
+| Disk | 100 MB free, plus your quests and backups |
+
+To build it yourself, you also need [Rust](https://rustup.rs) and a C compiler.
+
 ## Download
 
 Ready-made programs for Windows and Linux, with their SHA-256 hashes, are on the
