@@ -117,42 +117,38 @@
 
     <section id="tab-items" role="tabpanel" aria-labelledby="open-items" hidden>
       <h1>Items</h1>
-      <div class="split items">
-        <div>
-          <div class="toolbar">
-            <select id="item-player" aria-label="Player"></select>
+      <div id="item-pick" class="toolbar" hidden>
+        <label for="item-player">Player</label>
+        <select id="item-player"></select>
+      </div>
+      <div id="character" class="split level" hidden>
+        <section class="panel">
+          <h2>Character</h2>
+          <p id="character-kind"></p>
+          <dl id="character-stats" class="facts stats"></dl>
+          <p id="character-note" class="muted"></p>
+        </section>
+        <section class="panel">
+          <h2>Equipped mag</h2>
+          <div id="mag"></div>
+        </section>
+      </div>
+      <div class="split level">
+        <section class="panel">
+          <h2>Inventory</h2>
+          <div id="item-tools" class="toolbar" hidden>
+            <span id="item-count" class="chip"></span>
+            <span id="item-meseta" class="chip"></span>
+            <label><input id="item-raw" type="checkbox"> Show IDs and raw data</label>
           </div>
-          <div id="character" hidden>
-            <section class="panel">
-              <h2>Character</h2>
-              <p id="character-kind"></p>
-              <dl id="character-stats" class="facts stats"></dl>
-              <p id="character-note" class="muted"></p>
-            </section>
-            <section class="panel">
-              <h2>Equipped mag</h2>
-              <div id="mag"></div>
-            </section>
-          </div>
-          <section class="panel">
-            <h2>Inventory</h2>
-            <div class="toolbar">
-              <span id="item-count" class="chip" hidden></span>
-              <span id="item-meseta" class="chip" hidden></span>
-              <label><input id="item-raw" type="checkbox"> Show IDs and raw data</label>
-            </div>
-            <p id="item-note" class="muted"></p>
-            <ul id="inventory" class="inventory"></ul>
-          </section>
-        </div>
-        <div>
-          <section class="panel">
-            <h2>Suspicious activity</h2>
-            <p id="item-mode" class="muted"></p>
-            <ul id="warnings" class="rows"></ul>
-            <p id="no-warnings" class="muted">Nothing suspicious so far.</p>
-          </section>
-        </div>
+          <p id="item-note" class="muted"></p>
+          <ul id="inventory" class="inventory"></ul>
+        </section>
+        <section class="panel">
+          <h2>Suspicious activity</h2>
+          <p id="item-mode" class="muted"></p>
+          <ul id="warnings" class="rows"></ul>
+        </section>
       </div>
     </section>
 

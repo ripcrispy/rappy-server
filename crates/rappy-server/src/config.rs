@@ -552,6 +552,33 @@ mod tests {
 
     #[test]
     fn example_config_is_valid() {
-        Config::parse(include_str!("../../../config/rappy.example.toml")).unwrap();
+        let example = include_str!("../../../config/rappy.example.toml");
+        Config::parse(example).unwrap();
+
+        // With every "#setting" switched on it is still valid, and no setting is left out. ("# text" explains.)
+        let all: String = example
+            .lines()
+            .map(|l| match l.strip_prefix('#') {
+                Some(on) if on.starts_with(|c: char| c == '[' || c.is_ascii_lowercase()) => on,
+                _ => l,
+            })
+            .flat_map(|l| [l, "\n"])
+            .collect();
+        Config::parse(&all).unwrap();
+        let fields = include_str!("config.rs")
+            .split("#[derive(Debug, thiserror::Error)]")
+            .next()
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "))
+            .map(|(name, _)| if name == "forced" { "override" } else { name });
+        for name in fields.filter(|&f| f != "schedule") {
+            let known = |l: &str| {
+                l.starts_with(&format!("{name} = "))
+                    || l == format!("[{name}]")
+                    || l == format!("[[{name}]]")
+            };
+            assert!(all.lines().any(known), "{name} is not in the example");
+        }
     }
 }

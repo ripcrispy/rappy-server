@@ -89,9 +89,15 @@ tools/       developer scripts (wiki links)
 
 ## Credits
 
+Thank you to these projects. Their years of work on how the game and its servers talk made this one possible:
+
+- [newserv](https://github.com/fuzziqersoftware/newserv)
+- [Sylverant](https://github.com/Sylverant)
+- [pso-decomp](https://github.com/zeroz41/pso-decomp)
+
 Quests, items and maps link to guides on the [Ephinea PSO Wiki](https://wiki.pioneer2.net/) and the
 [Phantasy Star Wiki](https://phantasystar.fandom.com/). Thanks to everyone who writes them. This project is not
-connected to either site.
+connected to any of the projects or sites named here.
 
 ## Legal
 

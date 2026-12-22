@@ -2,6 +2,12 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## Unreleased
+
+- The example config explains every setting, with its values, default and examples.
+- The Items page of the admin console has a tidier layout.
+- Credits for newserv, Sylverant and pso-decomp in the README.
+
 ## 0.3.0
 
 **Message of the day** (admin console, MOTD tab)

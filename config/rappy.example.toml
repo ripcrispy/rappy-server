@@ -1,122 +1,215 @@
-# rappy-server example configuration.
-# Copy to config/rappy.toml (gitignored) and edit. Relative paths resolve
-# against the directory containing this file. Unknown keys are rejected.
+# rappy-server configuration
+#
+# HOW TO USE THIS FILE
+#   1. Copy it to config/rappy.toml (on Linux the installer does this for you).
+#   2. Change what you need. A line like
+#          #keep = 7
+#      is switched off. Remove the # in front to use it. Lines starting with "# " are explanations: leave them.
+#   3. A section such as [web] must be switched on too, or its settings do nothing.
+#   4. Check it:  rappy-server check-config
+#
+# HOW TO WRITE VALUES
+#   text         "in double quotes"      \n in a text starts a new line, \" is a quote, \\ is a backslash
+#   number       24   or   1.5
+#   yes / no     true   or   false       no quotes
+#   list         ["one", "two"]
+#   address      "IP:port"               "127.0.0.1:8080"  this computer only
+#                                        "0.0.0.0:8080"    every network this computer is on
+#                                        "192.168.1.10:8080"  only the network with that address
+#   Windows path "C:/pso/data"           use / or \\, not a single \
+#
+#   Each [section] may appear once. [[information]] and [[events.schedule]] have double brackets: repeat them, once for
+#   each entry. A misspelled setting is an error, and the message names the line.
+#
+# WHEN CHANGES APPLY
+#   Within a few seconds: [information], [chat], [events], [items], [drops], and gc_login.public_address for "Meet".
+#   At the next check: [backups].
+#   After a restart: everything else (name, folders, log, every address, the limits, and the address on the website).
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [server]  required
+# ---------------------------------------------------------------------------------------------------------------------
 [server]
-# Shown on the website, in the console and in the game (its menus have room for 16 characters).
+# The name players see on the website and in the game. The game's menus have room for 16 characters. Required.
 name = "rappy-server"
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [paths]  folders. Relative paths start at the folder this file is in.
+# ---------------------------------------------------------------------------------------------------------------------
 [paths]
-# Database, backups and secrets live here. Override with --data-dir.
+# Accounts, characters and backups. Default "../data".
+#   Examples: "../data"   "D:/rappy/data"   "/var/lib/rappy-server/data"
 data_dir = "../data"
-# Operator-supplied game content (quests in <content_dir>/quests/quests.toml). Never commit it.
+# Your quests and game data. Default "../content".
 content_dir = "../content"
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [logging]
+# ---------------------------------------------------------------------------------------------------------------------
 [logging]
-# tracing env-filter syntax; the RUST_LOG environment variable overrides it.
+# How much to log: "error", "warn", "info" (default), "debug" or "trace", from least to most.
+# Add ,name=level for one part of the program. The RUST_LOG environment variable goes before this setting.
+#   Examples: "info"   "warn"   "info,rappy_server=debug"
 filter = "info"
 
-# GameCube Plus listener: licence check, login and lobbies on one connection.
-# Retail GC US Ep I&II Plus dials port 9103 (its disc's server table; seen live with Dolphin), older US
-# discs 9100 (newserv's port list). Legacy PSO encryption is not security:
-# expose this only on networks you trust. Remove the section to disable.
-# [gc_login]
-# bind = "0.0.0.0:9100"
-# Per-IP limits (defaults shown). Over-limit connections are closed at once.
-# max_connections_per_ip = 8
-# Failed licence checks allowed in a burst; then one more per minute.
-# max_failed_logins_per_ip = 5
-# Address players outside your network use to reach this listener (IPv4 and port), for the guild card
-# "Meet" button. Set it when the server sits behind NAT or port forwarding; otherwise leave it out.
-# public_address = "203.0.113.5:9103"
-# Optional second listener that greets like a ship (0x02, as a GC sees after a redirect) and takes the licence from
-# 0x9E. Only for clients that connect there directly, such as the Rappy client's lobby session; a retail GC uses
-# `bind`. No default: pick a free port.
-# ship_bind = "0.0.0.0:9101"
 
-# Information menu (main menu → Information). One [[information]] table per entry, up to 63.
-# title: up to 15 characters. summary: shown while the cursor is on it. text: shown when chosen.
-# ASCII only; "\n" starts a new line, "\t" starts a PSO escape such as "\tC6" (yellow) or "\tC7" (white).
-# Leave all entries out to hide the Information item.
-# [[information]]
-# title = "Rules"
-# summary = "Server rules"
-# text = "Be kind to other players.\nNo cheating, no item duplication."
+# ---------------------------------------------------------------------------------------------------------------------
+# [gc_login]  the game itself. Without this section nobody can log in.
+# ---------------------------------------------------------------------------------------------------------------------
+#[gc_login]
+# Address and port the game connects to. Episode I&II Plus (US) dials port 9103, older US discs 9100. Required.
+# The game's encryption is old and weak: do not treat it as security.
+#   Examples: "0.0.0.0:9103"   play from other computers
+#             "127.0.0.3:9103" play on this computer only
+#bind = "0.0.0.0:9103"
 
-# Word filter: each listed word is replaced with * in lobby/game chat, simple mail and game names.
-# ASCII, case-insensitive, matched anywhere (so "ass" also masks "class"; prefer longer words).
+# The address players on the internet use: your public IPv4 address and port. Set it when the server is behind a
+# router. It is used on the website's "How to connect" page, for the guild card "Meet" button, and by the dashboard's
+# Internet access check. Default: not set.
+#public_address = "203.0.113.5:9103"
+
+# Connections one IP address may have open at once. At least 1, default 8. Raise it for many players in one home.
+#max_connections_per_ip = 8
+
+# Wrong logins one IP address may make in a row; after that, one more each minute. At least 1, default 5.
+#max_failed_logins_per_ip = 5
+
+# A second address for clients that connect straight to a ship. The console game does not need it. It must differ from
+# bind. Default: not set.
+#ship_bind = "0.0.0.0:9101"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [dns]  sends a real GameCube to this server. Not needed for Dolphin on this computer (docs/guides/DOLPHIN.md).
+# ---------------------------------------------------------------------------------------------------------------------
+# Players enter this server as the DNS server in the game's network settings. It answers every name with `address`.
+#[dns]
+# Address and UDP port to listen on. Consoles always ask port 53. Required.
+#bind = "0.0.0.0:53"
+# IPv4 address of this server as the console reaches it, without a port. Required.
+#   Examples: "192.168.1.10"  at home     "203.0.113.5"  over the internet
+#address = "192.168.1.10"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [web]  the public site: who is online, how to connect, guide, and registration
+# ---------------------------------------------------------------------------------------------------------------------
+#[web]
+# Address and port. Required. It is plain HTTP: put an HTTPS reverse proxy in front when it is open to the internet.
+#   Examples: "127.0.0.1:8080"  this computer, or behind a proxy     "0.0.0.0:8080"  everyone
+#bind = "127.0.0.1:8080"
+# Accounts one IP address may create each day. At least 1, default 3.
+#registrations_per_ip_per_day = 3
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [admin]  the admin console in your browser
+# ---------------------------------------------------------------------------------------------------------------------
+# Set its password first:  rappy-server admin set-password
+#[admin]
+# Address and port. Required. Use 127.0.0.1 so that only this computer can open it.
+#bind = "127.0.0.1:8090"
+# true allows an address other than this computer. The password then travels unencrypted, so only do this behind HTTPS
+# or on a network you trust. Default false.
+#allow_remote = false
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [backups]  automatic copies of the database, in <data_dir>/backups. On without this section.
+# ---------------------------------------------------------------------------------------------------------------------
+#[backups]
+# Hours between backups. 0 turns them off. Default 24.
+#every_hours = 24
+# Automatic backups to keep; older ones are deleted. At least 1, default 7. Backups you make yourself are never deleted.
+#keep = 7
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [drops]  who decides what enemies and boxes drop
+# ---------------------------------------------------------------------------------------------------------------------
+#[drops]
+# false: the team leader's game, as on the original servers. true: this server, which makes the two rates below work.
+# true needs the imported game data (rappy-server data import). Battle games keep their own drops. Default false.
+#server = false
+# Times the usual chance that something drops, and times the usual chance of each rare. 0 to 1000000, default 1.0.
+#   Examples: 1.0 normal   2.0 twice as often   0.5 half as often   0 never
+#drop_rate = 1.0
+#rare_rate = 1.0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [items]  the server follows every item in a team and notices what does not add up
+# ---------------------------------------------------------------------------------------------------------------------
+#[items]
+# false: suspicious item actions are only logged and shown on the console's Items page. true: they are blocked too.
+# Leave it off until a few sessions show no warnings for honest play. Default false.
+#enforce = false
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# [events]  holiday decorations in the lobbies. Some quests only show during their event.
+# ---------------------------------------------------------------------------------------------------------------------
+# Names you can use:
+#   none      no event            easter    Easter                     fall      autumn
+#   xmas      Christmas           spring    spring                     hallo     Halloween
+#   newyear   New Year            s-spring  spring, other variant      sonic     Sonic's birthday
+#   val       Valentine's Day     summer    summer                     wedding   wedding
+#   white     White Day           s-summer  summer, other variant
+#
+# Moderators can also change it in the game, until the next scheduled change: $event <name> for one lobby, $allevent
+# <name> for all. A team keeps the event of the lobby it was made in.
+#[events]
+# The event on days without a scheduled one. Default "none".
+#default = "none"
+# One event in every lobby whatever the date. Leave it switched off to follow the schedule.
+#override = "hallo"
+
+# The schedule: one [[events.schedule]] block for each period, below the settings above. Dates are "MM-DD" in UTC, and
+# both days are included. A period may run over the new year. Where two overlap, the first one is used.
+#[[events.schedule]]
+#event = "xmas"
+#from = "12-01"
+#to = "12-26"
+
+#[[events.schedule]]
+#event = "newyear"
+#from = "12-27"
+#to = "01-07"
+
+#[[events.schedule]]
+#event = "val"
+#from = "02-14"
+#to = "02-14"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # [chat]
-# filtered_words = ["badword", "another bad phrase"]
+# ---------------------------------------------------------------------------------------------------------------------
+#[chat]
+# Words shown as **** in chat, mail and team names. Up to 1000 words of 2 to 32 plain characters. Capitals make no
+# difference. They also match inside other words ("ass" hides part of "class"), so prefer longer ones. Default: none.
+#filtered_words = ["badword", "another bad phrase"]
 
-# DNS responder for GameCube clients: answers every A query with `address`, so a console whose DNS server is this
-# one connects here whatever host name the disc asks for (Plus asks for game04.st-pso.games.sega.net). The console
-# sends to UDP port 53. Not needed for Dolphin on the same PC (see docs/guides/DOLPHIN.md).
-# [dns]
-# bind = "0.0.0.0:53"
-# address = "192.168.1.10"
 
-# Lobby holiday events (decorations; quests with `V_Event` conditions need them). `default` applies outside every
-# period; periods are UTC month-day, inclusive, may wrap over the new year, and the first match wins. Moderators can
-# change one lobby with `$event <name>` or all with `$allevent <name>` until the next scheduled change. A game keeps
-# the event of the lobby it was made in.
-# Events (the name to use, then what it is):
-#   none       no event
-#   xmas       Christmas
-#   newyear    New Year
-#   val        Valentine's Day
-#   white      White Day
-#   easter     Easter
-#   spring     spring
-#   s-spring   spring, the other variant
-#   summer     summer
-#   s-summer   summer, the other variant
-#   fall       autumn
-#   hallo      Halloween
-#   sonic      Sonic's birthday
-#   wedding    wedding
-# override = "<name>" puts one event in every lobby whatever the date; remove it to go back to the schedule.
-# [events]
-# default = "none"
-# override = "hallo"   # this event in every lobby whatever the date; remove it to go back to the schedule
-# [[events.schedule]]
-# event = "xmas"
-# from = "12-01"
-# to = "12-26"
-# [[events.schedule]]
-# event = "newyear"
-# from = "12-27"
-# to = "01-07"
+# ---------------------------------------------------------------------------------------------------------------------
+# [[information]]  pages players can read under Information in the game's main menu
+# ---------------------------------------------------------------------------------------------------------------------
+# One [[information]] block for each page, up to 63. Without any, the menu has no Information item. All three settings
+# are required. Plain letters, digits and punctuation only (no accents or emoji).
+#   title      the name in the menu, up to 15 characters
+#   summary    shown while the cursor is on it, up to 509 characters
+#   text       shown when chosen, up to 4093 characters. About 10 lines of 50 characters fit without scrolling.
+# In summary and text, \n starts a new line, and these codes set the colour of what follows:
+#   \tC7 white   \tC6 yellow   \tC2 green   \tC3 cyan   \tC4 red   \tC8 pink   \tC9 violet   \tCG orange
+#[[information]]
+#title = "Rules"
+#summary = "Server rules"
+#text = "Be kind to other players.\nNo cheating, no item duplication."
 
-# Item tracking: the server follows every floor item and inventory in each team. Commands that do not add up (an
-# item that was never there) are logged and counted in the web console; enforce = true also drops them (as newserv,
-# which disconnects). Leave it off until a few sessions show no warnings for honest play.
-# [items]
-# enforce = false
-
-# Drops: normally the team leader's game rolls what enemies and boxes drop. With server = true the server does, from
-# the imported data (`rappy-server data import`), and the two rates apply. Battle games keep their own drops.
-# [drops]
-# server = true
-# drop_rate = 1.0   # times the usual chance that something drops
-# rare_rate = 1.0   # times the usual chance of each rare
-
-# Automatic backups of the database (accounts, characters, bans, news) into <data_dir>/backups, on by default.
-# every_hours = 0 turns them off. Only automatic ones are deleted when there are more than `keep`.
-# [backups]
-# every_hours = 24
-# keep = 7
-
-# Web admin console: live log, commands, players and teams (map, quest), kick/ban/mute/unstick, config editor. Set
-# its password first: `rappy-server admin set-password` (reads it from stdin). Plain HTTP, so it may only listen on
-# this machine unless allow_remote = true (then only behind HTTPS or on a trusted network).
-# [admin]
-# bind = "127.0.0.1:8090"
-
-# Public site: who is online (names only), how to connect (Dolphin steps with an Action Replay code made at start-up
-# from gc_login.public_address, else the gc_login bind address, else dns.address when bound to 0.0.0.0), and
-# registration, where visitors pick an account name and
-# get a new GameCube serial and access key, shown once. With [admin] set, the header links to the console. Plain HTTP;
-# when it is reachable from outside, put an HTTPS reverse proxy in front (and see the note on proxies in TD-31).
-# [web]
-# bind = "127.0.0.1:8080"
-# registrations_per_ip_per_day = 3
+#[[information]]
+#title = "Events"
+#summary = "What is on this week"
+#text = "\tC6Boss night\tC7 is on Friday at 20:00.\nMeet in lobby 1."

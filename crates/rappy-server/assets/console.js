@@ -704,22 +704,20 @@ async function renderItems() {
     const o = el("option", { value: p.guild_card }, `${p.name} · ${p.place}`);
     if (p.guild_card === itemPlayer) o.selected = true;
     return o;
-  }) : [el("option", {}, "No players in teams")]));
-  select.disabled = inTeams.length === 0;
+  }) : []));
+  $("#item-pick").hidden = inTeams.length === 0;
 
-  $("#item-mode").textContent = state.item_enforce ? "Blocking: commands that do not add up are dropped."
-    : "Watching: problems are logged, not blocked ([items] enforce = true blocks them).";
   const warnings = state.item_warnings || [];
+  $("#item-mode").textContent = `${warnings.length ? "" : "Nothing so far. "}Problems are ${state.item_enforce ? "blocked" : "logged, not blocked"}.`;
   if (changed("warnings", warnings)) $("#warnings").replaceChildren(...warnings.map((w) => el("li", {}, el("div", { class: "text" },
     el("div", {}, w.reason),
     el("div", { class: "gc" }, `${new Date(w.at * 1000).toLocaleTimeString()} · ${w.player || "?"} (guild card ${w.guild_card}) · ${w.team}`,
       el("span", { class: `badge ${w.blocked ? "blocked" : "logged"}` }, w.blocked ? "blocked" : "logged"))),
   )));
-  $("#no-warnings").hidden = warnings.length > 0;
 
   let items = [];
   let character = null;
-  let note = "Items are tracked for players in teams; nobody is in one right now.";
+  let note = "Nobody is in a team right now.";
   if (itemPlayer != null) {
     try {
       const r = await api(`/api/inventory/${itemPlayer}`);
@@ -733,7 +731,10 @@ async function renderItems() {
   const player = inTeams.find((p) => p.guild_card === itemPlayer);
   renderCharacter(player, player && character);
   $("#item-note").textContent = note;
-  $("#item-count").hidden = $("#item-meseta").hidden = !player;
+  $("#item-note").hidden = !note;
+  $("#inventory").hidden = items.length === 0;
+  $("#warnings").hidden = warnings.length === 0;
+  $("#item-tools").hidden = !player;
   if (player) {
     $("#item-count").textContent = `${items.length} of 30 items`;
     $("#item-meseta").textContent = `about ${(player.meseta ?? 0).toLocaleString()} Meseta`;
