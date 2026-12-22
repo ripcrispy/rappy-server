@@ -35,6 +35,7 @@
       <button role="tab" id="open-items" data-tab="items" aria-controls="tab-items">Items</button>
       <button role="tab" id="open-accounts" data-tab="accounts" aria-controls="tab-accounts">Accounts</button>
       <button role="tab" id="open-moderation" data-tab="moderation" aria-controls="tab-moderation">Moderation</button>
+      <button role="tab" id="open-motd" data-tab="motd" aria-controls="tab-motd">MOTD</button>
       <button role="tab" id="open-console" data-tab="console" aria-controls="tab-console">Console</button>
       <button role="tab" id="open-config" data-tab="config" aria-controls="tab-config">Config</button>
     </div>
@@ -58,15 +59,27 @@
             <h2>Backups</h2>
             <p id="backup-plan" class="muted"></p>
             <div class="toolbar"><button id="backup-now" class="ghost" type="button">Back up now</button></div>
-            <div class="table-wrap short"><table>
+            <div class="table-wrap short"><table class="stack nowrap backups">
               <thead><tr><th>Written</th><th>File</th><th>Size</th></tr></thead>
               <tbody id="backups"></tbody>
             </table></div>
             <p class="gc">To go back to one, stop the server and run
-              <code>backup restore --from &lt;file&gt; --yes</code>.</p>
+              <code class="nowrap">backup restore --from &lt;file&gt; --yes</code>.</p>
           </section>
         </div>
         <div>
+          <section class="panel">
+            <h2>Internet access</h2>
+            <p id="ports-about" class="muted"></p>
+            <div id="ports-check" class="toolbar">
+              <button id="ports-go" class="ghost" type="button">Check now</button>
+              <span id="ports-at" class="gc"></span>
+            </div>
+            <div class="table-wrap"><table class="nowrap">
+              <thead><tr><th>Service</th><th>Port</th><th>Status</th></tr></thead>
+              <tbody id="ports"></tbody>
+            </table></div>
+          </section>
           <section class="panel">
             <h2>News on the public site</h2>
             <form id="news-form">
@@ -182,6 +195,98 @@
           <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
           <tbody id="audit"></tbody>
         </table></div>
+      </section>
+    </section>
+
+    <section id="tab-motd" role="tabpanel" aria-labelledby="open-motd" hidden>
+      <h1>Message of the day</h1>
+      <p class="muted">Players see it in the game after they log in, before the main menu. A change shows from the next
+        login.</p>
+      <div class="split even">
+        <section class="panel">
+          <h2>Write a message</h2>
+          <form id="motd-form">
+            <div class="field">
+              <label for="motd-kind">Start from</label>
+              <select id="motd-kind"></select>
+            </div>
+            <div class="field">
+              <label for="motd-text">Message</label>
+              <div class="toolbar" role="group" aria-label="Colour the selected words" id="motd-colours"></div>
+              <textarea id="motd-text" rows="10" required aria-describedby="motd-lines motd-count"></textarea>
+              <div class="count"><span id="motd-lines"></span><span id="motd-count"></span></div>
+            </div>
+            <div class="field">
+              <label for="motd-detail">Live detail</label>
+              <select id="motd-detail" aria-describedby="motd-detail-hint"></select>
+              <p class="hint" id="motd-detail-hint">Filled in when a player logs in.</p>
+            </div>
+            <div class="times">
+              <div class="field">
+                <label for="motd-starts">Starts</label>
+                <input id="motd-starts" type="datetime-local" aria-describedby="motd-times-hint">
+              </div>
+              <div class="field">
+                <label for="motd-ends">Ends</label>
+                <input id="motd-ends" type="datetime-local" aria-describedby="motd-times-hint">
+              </div>
+              <p class="hint" id="motd-times-hint">Leave empty to start now and to stay up until you take it down.</p>
+            </div>
+            <button id="motd-go" type="submit">Put up</button>
+          </form>
+        </section>
+        <div>
+          <section class="panel">
+            <h2>In the game</h2>
+            <div id="motd-preview" role="img" aria-label="Preview of the message in the game"></div>
+            <p class="gc">Lines break where they do in the game. The letters look a little different.</p>
+          </section>
+          <section class="panel">
+            <h2>Up now</h2>
+            <ul id="motd-now" class="rows"></ul>
+            <p id="no-motd-now" class="muted"></p>
+          </section>
+          <section class="panel">
+            <h2>Restart countdown</h2>
+            <div id="countdown-on" hidden>
+              <p id="countdown-text"></p>
+              <button id="countdown-cancel" class="ghost" type="button">Cancel it</button>
+            </div>
+            <form id="countdown-form">
+              <p class="muted" id="countdown-help"></p>
+              <div class="toolbar fields">
+                <div class="field">
+                  <label for="countdown-what">What</label>
+                  <select id="countdown-what">
+                    <option value="restart">Restart</option>
+                    <option value="shutdown">Shutdown</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="countdown-minutes">Minutes from now</label>
+                  <input id="countdown-minutes" type="number" min="1" max="1440" value="30" required>
+                </div>
+                <button type="submit">Start</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </div>
+      <section class="panel">
+        <h2>Tips</h2>
+        <form id="tips-form">
+          <label><input id="tips-on" type="checkbox"> Show a random tip when no message is up</label>
+          <div class="field">
+            <label for="tips-text">Tips, one on each line</label>
+            <textarea id="tips-text" rows="6"></textarea>
+          </div>
+          <button type="submit">Save tips</button>
+        </form>
+      </section>
+      <section class="panel">
+        <h2>History</h2>
+        <ul id="motd-history" class="rows"></ul>
+        <p id="no-motd-history" class="muted">Messages you put up are kept here, to use again.</p>
       </section>
     </section>
 

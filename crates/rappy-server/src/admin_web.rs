@@ -8,9 +8,11 @@
 
 use crate::config::Config;
 use crate::console::{self, Context};
+use crate::countdown::{self, Countdown};
 use crate::http::{self, Request};
 use crate::log_hub::hub;
-use crate::{backup, moderation, news};
+use crate::port_check::Ports;
+use crate::{backup, moderation, motd, news};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -48,14 +50,23 @@ struct Site {
     sessions: Mutex<HashMap<String, Instant>>,
     /// Wrong passwords per address: (count, last failure).
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    /// The announced restart or shutdown.
+    countdown: Mutex<Option<Countdown>>,
+    /// The ports as configured at start (a change needs a restart), and whether they were reachable.
+    ports: Mutex<Ports>,
 }
 
 pub async fn serve(listener: TcpListener, ctx: Context) {
+    let ports = Config::load(&ctx.config_path)
+        .map(|c| Ports::from_config(&c))
+        .unwrap_or_default();
     let site = Arc::new(Site {
         ctx,
+        ports: Mutex::new(ports),
         started: Instant::now(),
         sessions: Mutex::default(),
         failures: Mutex::default(),
+        countdown: Mutex::default(),
     });
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
@@ -238,6 +249,17 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             }
         }
         ("GET", "/api/dashboard") => dashboard(site).await,
+        ("POST", "/api/ports/check") => {
+            let ports = site.ports.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let checked = tokio::task::spawn_blocking(move || ports.check()).await;
+            match checked.unwrap_or_else(|e| Err(e.to_string())) {
+                Ok(ports) => {
+                    *site.ports.lock().unwrap_or_else(|e| e.into_inner()) = ports;
+                    json_response(200, &json!({}), "")
+                }
+                Err(e) => error(502, &e),
+            }
+        }
         ("GET", "/api/moderation") => {
             let read = blocking(site, |conn| {
                 let e = |e: rusqlite::Error| e.to_string();
@@ -285,6 +307,7 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 Err(e) => error(500, &e),
             }
         }
+        (_, path) if path.starts_with("/api/motd") => motd_api(&req, site).await,
         ("GET", path) if path.starts_with("/api/inventory/") => {
             let gc = path.trim_start_matches("/api/inventory/").parse::<u32>();
             let Ok(gc) = gc else {
@@ -340,6 +363,8 @@ const AUDIT_SHOWN: u32 = 100;
 /// News posts and log problems on the dashboard.
 const NEWS_SHOWN: u32 = 20;
 const LOG_PROBLEMS_SHOWN: usize = 10;
+/// Messages in the MOTD history.
+const MOTD_SHOWN: u32 = 100;
 
 /// Use the database off the async runtime.
 async fn blocking<T: Send + 'static>(
@@ -350,6 +375,134 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(move || f(&db.lock().unwrap_or_else(|e| e.into_inner())))
         .await
         .unwrap_or_else(|e| Err(format!("failed: {e}")))
+}
+
+/// The body as JSON, or the answer to give.
+fn body<T: serde::de::DeserializeOwned>(req: &Request) -> Result<T, Vec<u8>> {
+    serde_json::from_slice(&req.body).map_err(|e| error(400, &format!("bad request: {e}")))
+}
+
+/// The MOTD tab: messages, tips and the restart countdown.
+async fn motd_api(req: &Request, site: &Site) -> Vec<u8> {
+    motd_answer(req, site).await.unwrap_or_else(|e| e)
+}
+
+async fn motd_answer(req: &Request, site: &Site) -> Result<Vec<u8>, Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Which {
+        id: i64,
+    }
+    #[derive(Deserialize)]
+    struct Tips {
+        enabled: bool,
+        text: String,
+    }
+    #[derive(Deserialize)]
+    struct Start {
+        what: countdown::What,
+        minutes: u32,
+    }
+    let done = || Ok(json_response(200, &json!({}), ""));
+    let live = motd::live(&site.ctx.ship.lock().unwrap_or_else(|e| e.into_inner()));
+    let widest = motd::widest(&live);
+    let now = crate::clock::now();
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/motd") => {
+            let read = blocking(site, move |conn| {
+                let messages = motd::history(conn, MOTD_SHOWN, now);
+                messages
+                    .and_then(|m| Ok((m, motd::tips(conn)?)))
+                    .map_err(|e| e.to_string())
+            });
+            let (messages, (tips_on, tips)) = read.await.map_err(|e| error(500, &e))?;
+            let templates: Vec<_> = motd::TEMPLATES
+                .iter()
+                .map(|(kind, text)| json!({ "kind": kind, "text": text }))
+                .collect();
+            let colours: Vec<_> = motd::COLOURS
+                .iter()
+                .map(|(name, _, css)| json!({ "name": name, "css": css }))
+                .collect();
+            let details: Vec<_> = live
+                .iter()
+                .zip(&widest)
+                .map(|((name, now), (_, most))| json!({ "name": name, "now": now, "widest": most }))
+                .collect();
+            let countdown = site.countdown.lock().unwrap_or_else(|e| e.into_inner());
+            let countdown = countdown
+                .as_ref()
+                .filter(|c| c.at > now)
+                .map(|c| json!({ "what": c.what, "at": c.at }));
+            Ok(json_response(
+                200,
+                &json!({
+                    "messages": messages,
+                    "templates": templates,
+                    "colours": colours,
+                    "details": details,
+                    "tips": { "enabled": tips_on, "text": tips },
+                    "countdown": countdown,
+                    "reminders": countdown::REMINDERS,
+                    "max": motd::TEXT_MAX,
+                    "lines": motd::LINES,
+                    "line_width": motd::LINE_WIDTH,
+                    "widths": motd::WIDTHS.as_slice(),
+                }),
+                "",
+            ))
+        }
+        ("POST", "/api/motd") => {
+            let new: motd::New = body(req)?;
+            let add = move |conn: &rusqlite::Connection| motd::add(conn, &new, &widest, now);
+            blocking(site, add).await.map_err(|e| error(400, &e))?;
+            done()
+        }
+        ("POST", path @ ("/api/motd/show" | "/api/motd/hide" | "/api/motd/delete")) => {
+            let which: Which = body(req)?;
+            let act = match path {
+                "/api/motd/show" => motd::show,
+                "/api/motd/hide" => motd::hide,
+                _ => motd::delete,
+            };
+            let found = blocking(site, move |conn| {
+                act(conn, which.id).map_err(|e| e.to_string())
+            });
+            match found.await.map_err(|e| error(500, &e))? {
+                true => done(),
+                false => Err(error(404, "no such message")),
+            }
+        }
+        ("POST", "/api/motd/tips") => {
+            let tips: Tips = body(req)?;
+            let set = move |conn: &rusqlite::Connection| {
+                motd::set_tips(conn, tips.enabled, &tips.text, &widest)
+            };
+            blocking(site, set).await.map_err(|e| error(400, &e))?;
+            done()
+        }
+        ("POST", "/api/motd/countdown") => {
+            let start: Start = body(req)?;
+            if !(1..=countdown::MINUTES_MAX).contains(&start.minutes) {
+                let e = format!("choose 1 to {} minutes", countdown::MINUTES_MAX);
+                return Err(error(400, &e));
+            }
+            let new = Countdown::start(site.ctx.ship.clone(), start.what, start.minutes);
+            *site.countdown.lock().unwrap_or_else(|e| e.into_inner()) = Some(new);
+            done()
+        }
+        ("POST", "/api/motd/countdown/cancel") => {
+            let old = site
+                .countdown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(old) = old.filter(|c| c.at > now) {
+                old.cancel(&site.ctx.ship);
+            }
+            done()
+        }
+        _ => Err(error(404, "not found")),
+    }
 }
 
 /// The server at a glance: uptime, counts, problems, backups and news.
@@ -418,6 +571,7 @@ async fn dashboard(site: &Site) -> Vec<u8> {
             "backup_keep": settings.keep,
             "news": news,
             "news_max": news::TEXT_MAX,
+            "ports": *site.ports.lock().unwrap_or_else(|e| e.into_inner()),
         }),
         "",
     )
@@ -687,7 +841,39 @@ mod tests {
             dash.contains(r#""accounts":1"#) && dash.contains(r"Hello\nthere"),
             "{dash}"
         );
-        for path in ["/api/dashboard", "/api/moderation"] {
+        let motd = |path: &str, body: &str| request(addr, post(path, body, &cookie, origin));
+        let new = r#"{"kind":"Event","text":"Boss night!"}"#;
+        assert_eq!(motd("/api/motd", new).await.0, 200);
+        let long = format!(r#"{{"kind":"Event","text":"{}"}}"#, "a".repeat(481));
+        assert_eq!(motd("/api/motd", &long).await.0, 400);
+        let (_, _, list) = request(addr, get("/api/motd", &cookie)).await;
+        assert!(
+            list.contains(r#""state":"showing""#)
+                && list.contains("Boss night!")
+                && list.contains(r#""max":480"#),
+            "{list}"
+        );
+        assert_eq!(motd("/api/motd/hide", r#"{"id":1}"#).await.0, 200);
+        let (_, _, list) = request(addr, get("/api/motd", &cookie)).await;
+        assert!(list.contains(r#""state":"off""#), "{list}");
+        for (path, status) in [("show", 200), ("delete", 200), ("show", 404)] {
+            let path = format!("/api/motd/{path}");
+            assert_eq!(motd(&path, r#"{"id":1}"#).await.0, status, "{path}");
+        }
+        let tips = r#"{"enabled":true,"text":"One\nTwo"}"#;
+        assert_eq!(motd("/api/motd/tips", tips).await.0, 200);
+        let count = |m: u32| format!(r#"{{"what":"restart","minutes":{m}}}"#);
+        assert_eq!(motd("/api/motd/countdown", &count(0)).await.0, 400);
+        assert_eq!(motd("/api/motd/countdown", &count(20)).await.0, 200);
+        let (_, _, list) = request(addr, get("/api/motd", &cookie)).await;
+        assert!(
+            list.contains(r#""what":"restart""#) && list.contains(r"One\nTwo"),
+            "{list}"
+        );
+        assert_eq!(motd("/api/motd/countdown/cancel", "{}").await.0, 200);
+        let (_, _, list) = request(addr, get("/api/motd", &cookie)).await;
+        assert!(list.contains(r#""countdown":null"#), "{list}");
+        for path in ["/api/dashboard", "/api/moderation", "/api/motd"] {
             assert_eq!(request(addr, get(path, "")).await.0, 401);
         }
         let drop = || post("/api/news/delete", r#"{"id":1}"#, &cookie, origin);

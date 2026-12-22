@@ -1,7 +1,11 @@
 #!/bin/sh
-# Write SHA256SUMS.txt next to the packages in <dir> and print the release notes, with the hashes of the packages and
-# of the programs inside them. Usage: release_notes.sh <dir>
+# Write SHA256SUMS.txt next to the packages in <dir> and print the release notes: what is new (from CHANGELOG.md), and
+# the hashes of the packages and of the programs inside them. Usage: release_notes.sh <dir>
 set -eu
+
+version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -n 1)
+news=$(tr -d '\r' < CHANGELOG.md | awk -v v="## $version" '/^## /{on = ($0 == v); next} on')
+[ -n "$news" ] || { echo "CHANGELOG.md has no section for $version" >&2; exit 1; }
 
 cd "$1"
 rm -f SHA256SUMS.txt
@@ -14,6 +18,11 @@ for f in *.tar.gz; do tar -xzf "$f" -C "$stage"; done
 glibc=$(objdump -T "$stage"/*/rappy-server | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1 | cut -d_ -f2)
 
 cat <<EOF
+## What is new
+$news
+
+## Downloads
+
 | System | Download | Start with |
 |---|---|---|
 | Windows 10 / 11 (64-bit) | the .zip | WINDOWS.md inside |

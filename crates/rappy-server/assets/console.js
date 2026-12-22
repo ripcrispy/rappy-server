@@ -41,6 +41,29 @@ function changed(key, data) {
 
 let noticeTimer = null;
 
+/** A small button that copies `text`. */
+function copyButton(text) {
+  const b = button("Copy", async () => {
+    let copied = true;
+    try {
+      // Needs a secure context (HTTPS or this PC); plain HTTP from elsewhere falls through.
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const box = el("textarea", { readonly: "" });
+      box.value = text;
+      b.after(box);
+      box.select();
+      copied = document.execCommand("copy");
+      box.remove();
+    }
+    if (!copied) notify("The browser did not allow copying. Select the text instead.", true);
+    b.textContent = copied ? "Copied" : "Copy";
+    setTimeout(() => { b.textContent = "Copy"; }, 2000);
+  });
+  b.setAttribute("aria-label", `Copy ${text}`);
+  return b;
+}
+
 /** Say what happened, on any tab. */
 function notify(text, bad = false) {
   clearTimeout(noticeTimer);
@@ -152,6 +175,7 @@ function showTab(name) {
   if (name === "config" && !$("#config").value) loadConfig();
   if (name === "dashboard") renderDashboard();
   if (name === "moderation") renderModeration();
+  if (name === "motd") renderMotd();
   if (name === "items") renderItems();
   if (name === "accounts") { $("#account-query").focus(); searchAccounts(); }
   if (name === "console") $("#command").focus();
@@ -183,6 +207,7 @@ async function refresh() {
     return;
   }
   $("#summary").className = "muted";
+  if (!$("#tab-motd").hidden) renderMotd();
   const players = state.players;
   const teams = new Map(state.teams.map((t) => [t.id, t]));
   const names = new Map(players.map((p) => [p.guild_card, p.name || `#${p.guild_card}`]));
@@ -278,6 +303,7 @@ async function renderDashboard() {
     $("#tiles").replaceChildren(...facts.map(([label, value]) => el("div", {},
       el("dt", {}, label), el("dd", {}, value instanceof Node ? value : String(value)))));
   }
+  if (changed("ports", d.ports)) renderPorts(d.ports);
   if (!changed("dashboard", [d.problems, d.log, d.backups, d.news, d.backup_hours, d.backup_keep])) return;
 
   $("#problems").replaceChildren(...d.problems.map((p) => el("li", {}, el("div", { class: "text warn" }, p))));
@@ -285,14 +311,44 @@ async function renderDashboard() {
   $("#log-problems").replaceChildren(...d.log.map((l) => el("li", { class: l.includes("ERROR ") ? "mono error" : "mono" }, l)));
   $("#no-log-problems").hidden = d.log.length > 0;
   $("#backup-plan").textContent = d.backup_hours
-    ? `Automatic: every ${d.backup_hours} hours, keeping the newest ${d.backup_keep}. Change it under [backups] on the Config tab.`
-    : "Automatic backups are off ([backups] every_hours = 0 on the Config tab).";
+    ? `Every ${d.backup_hours} hours, newest ${d.backup_keep} kept ([backups] in Config).`
+    : "Automatic backups are off ([backups] in Config).";
   $("#backups").replaceChildren(...d.backups.map((b) => el("tr", {},
-    el("td", {}, when(b.at)), el("td", {}, b.name), el("td", {}, size(b.bytes)))));
+    el("td", {}, new Date(b.at * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" })), el("td", {}, el("div", { class: "file" }, b.name, copyButton(b.name))), el("td", {}, size(b.bytes)))));
   $("#news").replaceChildren(...d.news.map((n) => el("li", {},
     el("div", { class: "text" }, el("div", { class: "gc" }, when(n.at)), el("div", { class: "post" }, n.text)),
     button("Delete", () => deleteNews(n), "danger"))));
 }
+
+/** Whether each port can be reached, as portchecker.io last said (port_check.rs). */
+function renderPorts({ address, internal, ports, at }) {
+  const checkable = Boolean(address) && !internal && ports.some((p) => !p.udp);
+  $("#ports-about").textContent = checkable ? `portchecker.io tests ${address}.`
+    : internal ? `${address} is a local address.`
+      : "The address players use is not set.";
+  $("#ports-check").hidden = !checkable;
+  $("#ports-at").textContent = at ? `Checked ${when(at)}` : "";
+  const status = (p) => {
+    if (p.udp) return ["No test", ""];
+    if (p.open === null) return [checkable ? "Not checked" : "Local", ""];
+    if (p.local) return p.open ? ["Exposed", "blocked"] : ["Private", ""];
+    return p.open ? ["Open", "running"] : ["Closed", "locked"];
+  };
+  $("#ports").replaceChildren(...ports.map((p) => {
+    const [text, colour] = status(p);
+    return el("tr", {}, el("td", {}, p.name), el("td", {}, `${p.port} ${p.udp ? "UDP" : "TCP"}`),
+      el("td", {}, el("span", { class: colour ? `badge ${colour}` : "muted" }, text)));
+  }));
+}
+
+$("#ports-go").addEventListener("click", async () => {
+  $("#ports-go").disabled = true;
+  $("#ports-at").textContent = "Checking…";
+  drawn.ports = null;
+  await api("/api/ports/check", {}).catch((err) => notify(err.message, true));
+  $("#ports-go").disabled = false;
+  renderDashboard();
+});
 
 $("#news-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -318,6 +374,228 @@ $("#backup-now").addEventListener("click", async () => {
   $("#backup-now").disabled = false;
   renderDashboard();
 });
+
+// --- message of the day --------------------------------------------------------------------------------------------
+
+let motd = null; // the last /api/motd: messages, templates and what fits
+let motdKind = "Custom";
+
+/** The text as [{ c, colour }] with its {colours} and live details put in; the same rules as `expand` in motd.rs. */
+function motdChars(text, detail) {
+  const out = [];
+  let colour = "";
+  const push = (s) => { for (const c of s) out.push({ c, colour }); };
+  let bad = null;
+  for (const part of text.split(/(\{[a-z/]+\})/)) {
+    const name = /^\{([a-z/]+)\}$/.exec(part)?.[1];
+    const named = motd.colours.find((x) => x.name === name);
+    const live = motd.details.find((x) => x.name === name);
+    if (name === "/") colour = "";
+    else if (named) colour = named.css;
+    else if (live) push(live[detail]);
+    else {
+      if (name) bad = part;
+      push(part);
+    }
+  }
+  return { chars: out, bad };
+}
+
+/** The lines as the game shows them; the same rules as `lines` in motd.rs, which has the last word. */
+function motdLines(chars) {
+  const width = (line) => line.reduce((sum, { c }) => sum + (motd.widths[c.codePointAt(0) - 32] ?? 18), 0);
+  const out = [];
+  let line = [];
+  for (const x of chars) {
+    if (x.c === "\n") {
+      out.push(line);
+      line = [];
+      continue;
+    }
+    while (x.c !== " " && line.length && width([...line, x]) > motd.line_width) {
+      const at = line.findLastIndex(({ c }) => c === " ");
+      out.push(at < 0 ? line : line.slice(0, at));
+      line = at < 0 ? [] : line.slice(at + 1);
+    }
+    line.push(x);
+  }
+  return [...out, line];
+}
+
+/** Add characters to an element in their colours. */
+function paintMotd(to, chars) {
+  for (const { c, colour } of chars) {
+    if (to.lastChild?.dataset.colour !== colour) {
+      const span = el("span", { "data-colour": colour });
+      span.style.color = colour;
+      to.append(span);
+    }
+    to.lastChild.append(c);
+  }
+  return to;
+}
+
+/** Draw a text as the game's box, with the values of now. */
+function previewMotd(text) {
+  const lines = text ? motdLines(motdChars(text, "now").chars) : [];
+  $("#motd-preview").setAttribute("aria-label", text ? `Preview: ${lines.map((l) => l.map((x) => x.c).join("")).join(" ")}` : "Preview, empty");
+  $("#motd-preview").replaceChildren(...lines.map((line) => paintMotd(el("div"), line)));
+}
+
+function countMotd() {
+  const text = $("#motd-text").value.trim();
+  const { chars, bad } = motdChars(text, "widest"); // room for the longest live details
+  const lines = chars.length ? motdLines(chars).length : 0;
+  const long = chars.length > motd.max;
+  const tall = lines > motd.lines;
+  $("#motd-count").textContent = `${chars.length} / ${motd.max}`;
+  $("#motd-count").className = long ? "error" : "";
+  $("#motd-lines").textContent = bad ? `${bad} is not a colour or a live detail.`
+    : `${lines} of ${motd.lines} lines in the game${tall ? ". Shorten it to fit." : ""}`;
+  $("#motd-lines").className = tall || bad ? "error" : "";
+  $("#motd-go").disabled = tall || long || bad !== null || !lines;
+  $("#motd-go").textContent = $("#motd-starts").value ? "Schedule" : "Put up";
+  previewMotd(text);
+}
+
+/** Type into the message at the cursor, around the selected words when there is an end to put. */
+function insertMotd(before, after = "") {
+  const box = $("#motd-text");
+  const { selectionStart: from, selectionEnd: to } = box;
+  const words = after ? box.value.slice(from, to) : "";
+  box.setRangeText(before + words + after, from, to, "end");
+  if (after && !words) box.selectionStart = box.selectionEnd = from + before.length;
+  countMotd();
+  box.focus();
+}
+
+/** Unix seconds <-> the value of a datetime-local input. */
+const fromLocal = (value) => (value ? Math.floor(new Date(value).getTime() / 1000) : null);
+const toLocal = (secs) => {
+  const d = new Date(secs * 1000);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
+/** Put a text in the editor, asking first when that would lose something typed there. */
+async function draftMotd({ kind, text, starts, ends }) {
+  const now = $("#motd-text").value;
+  const typed = now.trim() && ![...motd.templates, ...motd.messages].some((m) => m.text === now);
+  if (typed && !await ask({ title: "Replace your text?", text: "What you typed has not been put up yet.", action: "Replace" })) {
+    $("#motd-kind").value = motdKind;
+    return;
+  }
+  motdKind = kind;
+  $("#motd-kind").value = kind;
+  $("#motd-text").value = text;
+  const ahead = (t) => (t && t * 1000 > Date.now() ? toLocal(t) : "");
+  $("#motd-starts").value = ahead(starts);
+  $("#motd-ends").value = ahead(ends);
+  countMotd();
+  $("#motd-text").focus();
+}
+
+function drawMotdOnce() {
+  $("#motd-kind").replaceChildren(...motd.templates.map((t) => el("option", {}, t.kind)));
+  $("#motd-colours").replaceChildren(...motd.colours.map(({ name, css }) => {
+    const b = button(name, () => insertMotd(`{${name}}`, "{/}"), "swatch");
+    b.style.setProperty("--swatch", css);
+    return b;
+  }));
+  $("#countdown-help").textContent = `Tells everyone online now, and again ${motd.reminders.slice(0, -1).join(", ")} and ${motd.reminders.at(-1)} minutes before. You restart the server yourself.`;
+}
+
+const DETAIL_LABELS = { server: "Server name", players: "Players online", event: "Lobby event", drops: "Drop rate", rares: "Rare drop rate" };
+
+async function renderMotd() {
+  const first = !motd;
+  try {
+    motd = await api("/api/motd");
+  } catch (err) {
+    notify(err.message, true);
+    return;
+  }
+  if (first) drawMotdOnce();
+  if (changed("motd-details", motd.details)) {
+    $("#motd-detail").replaceChildren(el("option", { value: "" }, "Choose one to add it"),
+      ...motd.details.map(({ name, now }) => el("option", { value: name }, `${DETAIL_LABELS[name] ?? name} (now: ${now})`)));
+    countMotd();
+  }
+  if (changed("tips", motd.tips)) {
+    $("#tips-on").checked = motd.tips.enabled;
+    $("#tips-text").value = motd.tips.text;
+  }
+  const c = motd.countdown;
+  $("#countdown-on").hidden = !c;
+  $("#countdown-form").hidden = Boolean(c);
+  if (c) {
+    const left = Math.max(1, Math.ceil((c.at - Date.now() / 1000) / 60));
+    $("#countdown-text").textContent = `${c.what === "restart" ? "Restart" : "Shutdown"} in ${left} ${left === 1 ? "minute" : "minutes"}, at ${new Date(c.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Players have been told.`;
+  }
+  if (!changed("motd", [motd.messages, motd.tips.enabled, motd.details])) return;
+  const head = (m) => el("div", { class: "gc" }, [m.kind,
+    m.starts ? `from ${when(m.starts)}` : `put up ${when(m.at)}`,
+    ...(m.ends ? [`until ${when(m.ends)}`] : [])].join(" · "));
+  const badge = { showing: ["showing", "running"], scheduled: ["scheduled", ""], behind: ["waiting", ""] };
+  const row = (m, ...actions) => el("li", {},
+    el("div", { class: "text" }, head(m), paintMotd(el("div", { class: "post" }), motdChars(m.text, "now").chars)),
+    el("div", { class: "actions" }, ...(badge[m.state] ? [el("span", { class: `badge ${badge[m.state][1]}`.trim() }, badge[m.state][0])] : []), ...actions));
+  const up = motd.messages.filter((m) => m.state !== "off");
+  const order = ["showing", "behind", "scheduled"];
+  up.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.starts - b.starts);
+  $("#motd-now").replaceChildren(...up.map((m) => row(m,
+    button("Take down", () => motdAct("hide", { id: m.id }, "Taken down.")))));
+  $("#no-motd-now").hidden = up.some((m) => m.state === "showing");
+  $("#no-motd-now").textContent = motd.tips.enabled ? "No message now. Players see a random tip."
+    : "No message now. Players go straight to the main menu.";
+  $("#motd-history").replaceChildren(...motd.messages.map((m) => row(m,
+    ...(m.state === "off" ? [button("Put up again", () => motdAct("show", { id: m.id }, "Put up. Players see it at their next login."))] : []),
+    button("Edit a copy", () => draftMotd(m)),
+    button("Delete", async () => {
+      const text = m.state === "off" ? "It leaves the history." : "Players no longer see it, and it leaves the history.";
+      if (await ask({ title: "Delete this message?", text, action: "Delete", danger: true })) motdAct("delete", { id: m.id }, "Message deleted.");
+    }, "danger"))));
+  $("#no-motd-history").hidden = motd.messages.length > 0;
+}
+
+/** Whether it worked. */
+async function motdAct(what, body, done) {
+  const ok = await api(`/api/motd${what && `/${what}`}`, body).then(() => true, (err) => { notify(err.message, true); return false; });
+  if (ok) notify(done);
+  renderMotd();
+  return ok;
+}
+
+for (const id of ["#motd-text", "#motd-starts", "#motd-ends"]) $(id).addEventListener("input", countMotd);
+$("#motd-kind").addEventListener("change", () => draftMotd(motd.templates.find((t) => t.kind === $("#motd-kind").value)));
+$("#motd-detail").addEventListener("change", () => {
+  insertMotd(`{${$("#motd-detail").value}}`);
+  $("#motd-detail").value = "";
+});
+$("#motd-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("#motd-text").value;
+  const starts = fromLocal($("#motd-starts").value);
+  const blank = text.match(/\[[^\]\n]+\]/);
+  if (blank && !await ask({ title: "Put it up as it is?", text: `${blank[0]} has not been filled in.`, action: "Put up" })) return;
+  const done = starts * 1000 > Date.now() ? "Scheduled. It goes up by itself." : "Put up. Players see it at their next login.";
+  if (!await motdAct("", { kind: $("#motd-kind").value, text, starts, ends: fromLocal($("#motd-ends").value) }, done)) return;
+  $("#motd-form").reset();
+  motdKind = "Custom";
+  countMotd();
+});
+$("#tips-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!await motdAct("tips", { enabled: $("#tips-on").checked, text: $("#tips-text").value }, "Tips saved.")) return;
+  drawn.tips = null; // show them as the server keeps them
+  renderMotd();
+});
+$("#countdown-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const what = $("#countdown-what").value;
+  const minutes = Number($("#countdown-minutes").value);
+  if (await ask({ title: `Announce a ${what}?`, text: `Everyone online is told now that the server will ${what === "restart" ? "restart" : "shut down"} in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`, action: "Announce" })) motdAct("countdown", { what, minutes }, "Countdown started.");
+});
+$("#countdown-cancel").addEventListener("click", () => motdAct("countdown/cancel", {}, "Cancelled. Players have been told."));
 
 // --- moderation ----------------------------------------------------------------------------------------------------
 

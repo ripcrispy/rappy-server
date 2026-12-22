@@ -71,6 +71,7 @@ enum BackupCmd {
     List,
     /// Replace the database with a backup. The server must be stopped; the current database is backed up first.
     Restore {
+        /// The backup file; a name alone is looked for in <data dir>/backups too.
         #[arg(long)]
         from: PathBuf,
         /// Confirm replacing the current database.

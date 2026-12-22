@@ -20,6 +20,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_admin_password.sql"),
     include_str!("../migrations/0010_challenge_and_playtime.sql"),
     include_str!("../migrations/0011_news.sql"),
+    include_str!("../migrations/0012_motd.sql"),
+    include_str!("../migrations/0013_motd_times_and_tips.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

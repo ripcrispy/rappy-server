@@ -104,7 +104,8 @@ label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; g
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin: 0 0 1rem; }
 .toolbar.fields { align-items: end; }
 .toolbar input[type="search"] { flex: 1; min-width: 14rem; max-width: 32rem; }
-.actions { display: flex; flex-wrap: wrap; gap: .375rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+.actions .badge { margin: 0; }
 
 /* --- the frame --- */
 header { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.5rem; padding: .625rem var(--gutter);
@@ -160,6 +161,7 @@ body:has(> #app) { display: flex; flex-direction: column; }
 .cards ul, .cards ol { margin: .5rem 0 0; padding-left: 1.25rem; }
 .cards .actions { margin-top: 1rem; }
 .split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.25rem; align-items: start; }
+.split.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 /* An area of a page: one step darker than the page. Boxes and fields inside it step back up. */
 .panel { background: var(--darker); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem 1.5rem;
@@ -224,6 +226,10 @@ td .badge { margin-left: 0; } /* may start a line of its own */
   font-variant-numeric: tabular-nums; }
 
 .table-wrap { overflow-x: auto; margin-bottom: 1rem; }
+.nowrap { white-space: nowrap; }
+#ports .badge { margin: 0; }
+.backups td { font-size: var(--text-small); vertical-align: middle; }
+.file { display: flex; align-items: center; gap: .5rem; }
 .table-wrap.short { max-height: 18rem; overflow: auto; }
 table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
 th { text-align: left; color: var(--muted); font-size: var(--text-small); line-height: 1.25rem; font-weight: 600; white-space: nowrap; }
@@ -297,6 +303,23 @@ pre.code { font: .9375rem/1.6 var(--mono); color: var(--green); margin: 0; overf
 #login-form .field, #login-form input { width: 100%; }
 #news-form { display: grid; gap: .75rem; justify-items: start; margin-bottom: 1rem; }
 #news-form textarea { width: 100%; resize: vertical; }
+#motd-form, #tips-form { display: grid; gap: 1rem; justify-items: start; }
+#motd-form .field, #motd-form textarea, #motd-form input, #tips-form .field, #tips-form textarea { width: 100%; }
+#motd-form textarea, #tips-form textarea { display: block; resize: vertical; }
+#motd-form .toolbar { gap: .375rem; margin: 0; }
+.times { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .375rem 1rem; width: 100%; }
+.times .hint { grid-column: 1 / -1; color: var(--muted); font-size: var(--text-small); line-height: 1.25rem; margin: 0; }
+.swatch::before { content: ""; display: inline-block; width: .625rem; height: .625rem; margin-right: .375rem;
+  border-radius: 50%; background: var(--swatch); }
+/* The game's box: 552 x 220, ten lines of 20 (motd.rs). cqw = 1% of the panel's width. */
+.panel:has(> #motd-preview) { container-type: inline-size; }
+#motd-preview { aspect-ratio: 552 / 220; margin: 0 0 .5rem; padding: 1.8cqw 1.5cqw; overflow: hidden; background: #0b1a33;
+  color: #fff; border: 1px solid var(--control); border-radius: var(--radius); white-space: pre; font-size: 3.2cqw;
+  line-height: 3.55cqw; }
+#motd-preview > div { height: 3.55cqw; }
+.count { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; margin-top: .375rem;
+  color: var(--muted); font-size: var(--text-small); line-height: 1.25rem; font-variant-numeric: tabular-nums; }
+.count > :last-child { margin-left: auto; }
 #tiles { grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); column-gap: 1rem; }
 .facts a.warn, .rows .warn.text { font-size: inherit; line-height: inherit; }
 #item-player { min-width: 14rem; }
@@ -343,7 +366,7 @@ dialog .actions { justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
   .stack td:nth-child(1), .stack td:nth-child(4) { white-space: nowrap; }
 }
 @media (max-width: 64rem) {
-  .split, .online, .panels { grid-template-columns: minmax(0, 1fr); }
+  .split, .split.even, .online, .panels { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 48rem) {
   .page { padding-top: 1.5rem; }

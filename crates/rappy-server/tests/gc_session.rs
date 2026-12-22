@@ -8,7 +8,7 @@ use rappy_protocol::gc_game::{self, CreateGame, GAME_MENU_ID, VARIATION_COUNTS};
 use rappy_protocol::gc_lobby::{self, LOBBY_MENU_ID};
 use rappy_protocol::gc_quest;
 use rappy_protocol::header::{Header, packet};
-use rappy_server::{characters, db, gc as gc_server, identity, moderation, ship};
+use rappy_server::{characters, db, gc as gc_server, identity, moderation, motd, ship};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1312,6 +1312,49 @@ async fn clear_license_asks_then_answers_bad_serial_and_disconnects() {
     );
     a.expect_closed().await;
     connect(s.addr).await.log_in(ALICE).await; // the licence itself still works
+}
+
+#[tokio::test]
+async fn the_message_of_the_day_comes_before_the_main_menu() {
+    let s = start().await;
+    let new = motd::New {
+        kind: "Event".into(),
+        text: "{yellow}Boss night!{/}\nOnline: {players}".into(),
+        ..Default::default()
+    };
+    let live = motd::live(&s.ship.lock().unwrap());
+    motd::add(&s.db.lock().unwrap(), &new, &live, 1).unwrap();
+    let mut a = connect(s.addr).await;
+    a.log_in(ALICE).await;
+    a.send(&player_data("ALICE")).await;
+    a.expect_large_box("\tE\tC6Boss night!\tC7\nOnline: 1\0")
+        .await;
+    a.expect_silence().await;
+    a.send(&packet(0xD6, 0, &[])).await;
+    a.expect_main_menu().await;
+    a.send(&packet(0xD6, 0, &[])).await; // shown once per login
+    a.expect_main_menu().await;
+
+    motd::hide(&s.db.lock().unwrap(), 1).unwrap();
+    let mut b = connect(s.addr).await;
+    b.log_in(BOB).await;
+    b.enter_lobby("BOB").await;
+}
+
+#[tokio::test]
+async fn a_restart_countdown_reaches_players_online() {
+    use rappy_server::countdown::{Countdown, What};
+    let s = start().await;
+    let (mut a, mut b, _) = pair(&s).await;
+    let countdown = Countdown::start(s.ship.clone(), What::Restart, 10);
+    for c in [&mut a, &mut b] {
+        let (_, body) = c.recv().await;
+        assert!(String::from_utf8_lossy(&body).contains("restart\nin 10 minutes"));
+    }
+    countdown.cancel(&s.ship);
+    let (_, body) = a.recv().await;
+    assert!(String::from_utf8_lossy(&body).contains("restart is cancelled"));
+    a.expect_silence().await;
 }
 
 #[tokio::test]

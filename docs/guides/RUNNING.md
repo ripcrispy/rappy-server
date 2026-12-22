@@ -19,8 +19,8 @@ cargo build --release
 
 ## Make a release
 
-1. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit and push.
-2. Tag it: `git tag v0.3.0`, then `git push origin v0.3.0`.
+1. Write what is new in `CHANGELOG.md`. Set the new `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit and push.
+2. Tag it: `git tag v0.4.0`, then `git push origin v0.4.0`.
 
 GitHub Actions tests and builds the Windows and Linux packages and publishes them with their SHA-256 hashes. A tag that
 doesn't match the version stops the release.
@@ -95,5 +95,5 @@ You can also make them by hand, from the admin console's Dashboard or here. Back
 ```sh
 rappy-server backup create      # data/backups/rappy-<UTC time>.sqlite3
 rappy-server backup list
-rappy-server backup restore --from data/backups/rappy-20261220-120000.sqlite3 --yes
+rappy-server backup restore --from rappy-20261220-120000.sqlite3 --yes
 ```

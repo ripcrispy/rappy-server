@@ -1036,7 +1036,7 @@ fn date_words(month_day: &str) -> String {
 }
 
 /// Lobby event names as shown to visitors.
-fn event_title(event: &str) -> &str {
+pub(crate) fn event_title(event: &str) -> &str {
     match event {
         "xmas" => "Christmas",
         "newyear" => "New Year",

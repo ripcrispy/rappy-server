@@ -211,9 +211,19 @@ planned.
 - 2026-12-22 Quests and Items are now two pages of the Hunter's Guide. The Players pages mark who is online and link the quest they are on.
 - 2026-12-22 The default server name is `rappy-server`, on both sites, the tray and in the game, so it isn't mistaken for the
   Rappy client.
+- 2026-12-22 Message of the day (`motd.rs`, migration 0012; newserv `WelcomeMessage`): a 0xD5 box after the first 0x61;
+  its 0xD6 brings the main menu. Written on the console's MOTD tab with templates and a history. The limits, 480
+  characters and 10 lines, come from the retail window and letter widths (pso-decomp); lines are broken between words
+  because the game breaks them anywhere. Not tried live yet.
+- 2026-12-22 MOTD extras (migration 0013): `{colours}` and `{live details}` in a text, start and end times (a timed
+  message shows over the untimed one), a random tip when nothing is up, a preview in the console, and a restart or
+  shutdown countdown for players online (`countdown.rs`; in memory, it only warns). Not tried live yet.
+- 2026-12-22 Dashboard: whether each port can be reached from the internet (`port_check.rs`, asks portchecker.io on a
+  button press, only for a public address; DNS is UDP and cannot be checked; HTTPS client: `ureq` with rustls), and a
+  Copy button at each backup. `backup restore --from` takes a file name alone from the backups folder.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 223/223 (61 protocol, 88 server unit, 2 program, 72 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 234/234 (61 protocol, 97 server unit, 2 program, 74 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main

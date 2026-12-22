@@ -197,6 +197,14 @@ pub fn restore(
     from: &Path,
 ) -> Result<Option<PathBuf>, BackupError> {
     let _lock = DataDirLock::acquire(data_dir)?;
+    // A name alone, as the console lists them, is a file in the backups folder.
+    let listed = data_dir.join(BACKUP_DIR).join(from);
+    let name_only = from.file_name() == Some(from.as_os_str());
+    let from = if name_only && !from.exists() && listed.exists() {
+        &listed
+    } else {
+        from
+    };
     let found = db::inspect(from)?;
     if found > db::supported_version() {
         return Err(BackupError::TooNew {
@@ -279,7 +287,8 @@ mod tests {
             .expect("previous database saved");
         assert_eq!(accounts(&db_path), ["alice"]);
 
-        restore(data, &db_path, &undo).unwrap();
+        let name = Path::new(undo.file_name().unwrap());
+        restore(data, &db_path, name).unwrap(); // the name alone, from the backups folder
         assert_eq!(
             accounts(&db_path),
             ["alice", "bob"],

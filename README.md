@@ -21,7 +21,7 @@
 - **Lobby events**: scheduled by date, or forced from the config
 - **Public site**: news, who's online and their quests, player stats and equipment, Challenge rankings and registration
 - **Hunter's Guide**: the server's quests and items, with links to fan wiki guides
-- **Admin console**: dashboard, news, live log, moderation, accounts, player stats and items, and a config editor
+- **Admin console**: dashboard, news, message of the day, live log, moderation, accounts, player stats and items, and a config editor
 - **Automatic backups**: every day, keeping the newest seven
 - **Fair play**: items, Meseta, enemies and boxes are followed to spot cheating
 - **Server drops**: optional, with drop and rare rates you choose

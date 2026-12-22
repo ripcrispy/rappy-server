@@ -1,0 +1,26 @@
+# Changelog
+
+The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
+
+## 0.3.0
+
+**Message of the day** (admin console, MOTD tab)
+
+- Players see your message in the game after they log in, before the main menu.
+- Templates for events, maintenance, shutdowns, new features and more, or write your own.
+- A live preview, a character counter (480 characters, 10 lines) and colours.
+- Live details, filled in at login: players online, lobby event and drop rates.
+- Start and end times, and a history to put earlier messages up again.
+- Random tips when no message is up (off until you turn them on).
+- A restart or shutdown countdown that warns everyone online. You restart the server yourself.
+
+**Dashboard**
+
+- See whether each port can be reached from the internet (asks portchecker.io when you press the button).
+- A Copy button next to each backup's file name.
+
+**Backups**
+
+- `backup restore --from` accepts a file name alone and finds it in the backups folder.
+
+**Updating from 0.2.0:** the database is updated at the first start. Make a backup first: 0.2.0 cannot open it afterwards.

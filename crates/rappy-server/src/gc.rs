@@ -9,6 +9,7 @@ use crate::characters;
 use crate::identity::{self, GcCheck};
 use crate::mod_commands;
 use crate::moderation;
+use crate::motd;
 use crate::ship::{GameSettings, Outbox, Room, ShipHandle, chat_commands};
 use rappy_protocol::cipher::V3Cipher;
 use rappy_protocol::gc::{self, LicenseResult};
@@ -462,8 +463,13 @@ async fn handle(
                     s.place = Some(place);
                     deliver_mailbox(db, &s, guild_card).await;
                 } else if first {
-                    // The player picks "Go to lobby" (0x10) from here, as with newserv.
-                    out.send(s.lock().main_menu());
+                    // The player picks "Go to lobby" (0x10) from here, as with newserv. A message of the day comes
+                    // first; closing it (0xD6) brings the menu.
+                    let live = motd::live(&s.lock());
+                    out.send(match motd::current(db, &live).await {
+                        Some(text) => gc_game::large_message_box(&text),
+                        None => s.lock().main_menu(),
+                    });
                 }
             }
             gc_lobby::CMD_CHAT => {
@@ -1220,7 +1226,7 @@ async fn ping_when_quiet(out: Outbox, heard: Arc<AtomicBool>, every: Duration) {
 }
 
 /// Stops a background task when the session that owns it ends.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
