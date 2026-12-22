@@ -195,7 +195,7 @@ planned.
 
 - 2026-12-22 Releases: a version tag builds, tests and publishes the Windows and Linux packages with SHA-256 hashes.
 - 2026-12-22 Public site: Quests and Items pages with search; quests, items and map areas link to fan wiki articles
-  (`wiki.rs`, `tools/wiki_links.py`: 799 links, each article confirmed to exist); news, drop rates and the next event
+  (`wiki.rs`, `tools/wiki_links.py`: 797 links, each article confirmed to exist); news, drop rates and the next event
   on the Online page.
 - 2026-12-22 Web console: Dashboard (problems, warnings, backups, news) and Moderation tabs; log level filter, pause and
   download. Automatic backups (`[backups]`, daily by default).
@@ -209,6 +209,8 @@ planned.
 - 2026-12-22 Both sites: each area sits on its own darker panel (`.panel`), with boxes and fields inside one step lighter.
 - 2026-12-22 Player page: every stat explains itself on hover, focus or tap. Both sites use Michroma, Orbitron and Oxanium, served by the server itself, with their line metrics corrected so text sits in the middle of buttons; sizes and gaps are whole pixels.
 - 2026-12-22 Quests and Items are now two pages of the Hunter's Guide. The Players pages mark who is online and link the quest they are on.
+- 2026-12-22 The default server name is `rappy-server`, on both sites, the tray and in the game, so it isn't mistaken for the
+  Rappy client.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
 - fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 223/223 (61 protocol, 88 server unit, 2 program, 72 simulated GC

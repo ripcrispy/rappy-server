@@ -19,8 +19,9 @@
 - **Online play**: login, lobbies, chat, teams, guild cards, mail, trading and symbol chat
 - **Quests**: online, battle, challenge and download quests, imported from newserv-style folders
 - **Lobby events**: scheduled by date, or forced from the config
-- **Public site**: news, who's online, quests and items with guides, player profiles, Challenge rankings and registration
-- **Admin console**: dashboard, news, live log, moderation, accounts, item tracking and a config editor
+- **Public site**: news, who's online and their quests, player stats and equipment, Challenge rankings and registration
+- **Hunter's Guide**: the server's quests and items, with links to fan wiki guides
+- **Admin console**: dashboard, news, live log, moderation, accounts, player stats and items, and a config editor
 - **Automatic backups**: every day, keeping the newest seven
 - **Fair play**: items, Meseta, enemies and boxes are followed to spot cheating
 - **Server drops**: optional, with drop and rare rates you choose
@@ -65,7 +66,7 @@ Players then open the public site's **How to connect** tab, or follow
 | [Running the server](docs/guides/RUNNING.md) | Build, config, tray, backups |
 | [Windows](packaging/windows/WINDOWS.md) | Install and run from a release |
 | [Linux service](packaging/linux/LINUX.md) | Install and run with systemd |
-| [Public site and admin console](docs/guides/WEB.md) | Registration, AR codes, the web console |
+| [Public site and admin console](docs/guides/WEB.md) | Each page, registration, AR codes, the web console |
 | [Accounts and moderation](docs/guides/ACCOUNTS.md) | Accounts, licences, bans, roles |
 | [Quests, events and game data](docs/guides/CONTENT.md) | Quests, item tracking, events, chat filter |
 | [Connecting with Dolphin](docs/guides/DOLPHIN.md) | Player setup, the AR code, same-PC hosting |
@@ -79,6 +80,7 @@ content/     your quests and game data (gitignored)
 crates/      Rust workspace: protocol and server
 docs/        guides, research, architecture and status
 packaging/   Windows and Linux release scripts, Linux service
+tools/       developer scripts (wiki links)
 ```
 
 ## License

@@ -14,7 +14,7 @@ web
 
 ## Product Purpose
 
-Rappy Server is a private server for PSO. Its public site gets players registered and connected and shows what is
+rappy-server is a private server for PSO. Its public site gets players registered and connected and shows what is
 happening. Its admin console lets the operator run the server without the command line.
 
 ## Operating Context

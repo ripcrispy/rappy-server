@@ -1,7 +1,7 @@
 # systemd service for rappy-server (installed by install.sh). Everything the server writes lives in
 # /var/lib/rappy-server: its config (the web console's config editor saves it), data/ and content/.
 [Unit]
-Description=Rappy PSO server
+Description=rappy-server (PSO server)
 After=network-online.target
 Wants=network-online.target
 

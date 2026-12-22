@@ -32,7 +32,9 @@ cp config/rappy.example.toml config/rappy.toml
 rappy-server check-config
 ```
 
-The example config explains every section. Enable `[gc_login]` to accept GameCube players.
+The example config explains every section:
+- `[server] name` is the name players see on the website and in the game (up to 16 characters fit there).
+- Enable `[gc_login]` to accept GameCube players.
 
 | Option | Default |
 |---|---|
