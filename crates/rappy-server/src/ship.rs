@@ -26,6 +26,7 @@ use rappy_protocol::gc_lobby::{self, CharData, LOBBY_COUNT, LobbyPlayer, MAX_LOB
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 
 /// The single block this ship has for now.
@@ -393,6 +394,12 @@ pub struct Ship {
     pub growth: Option<Arc<crate::growth::Growth>>,
     /// `[items] enforce`: drop item commands that do not add up instead of only logging them.
     pub item_enforce: bool,
+    /// `[items] keep_unequipped`: send the `keep_items` quest at login.
+    pub keep_unequipped: bool,
+    /// How long a game may take to accept that quest, before the login goes on without it.
+    pub keep_items_wait: Duration,
+    /// Guild cards whose game did not finish that quest: their next login goes without it.
+    pub keep_items_failed: HashSet<u32>,
     /// Imported map files and drop tables (`map`, `loot`).
     pub maps: Option<crate::map::MapFiles>,
     pub drop_tables: Option<crate::loot::DropTables>,
@@ -443,6 +450,9 @@ impl Ship {
             lobby_events: [0; LOBBY_COUNT],
             event_schedule: None,
             item_enforce: false,
+            keep_unequipped: false,
+            keep_items_wait: Duration::from_secs(10),
+            keep_items_failed: HashSet::new(),
             finished_stages: Vec::new(),
             maps: None,
             drop_tables: None,

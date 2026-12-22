@@ -4,6 +4,7 @@ The release workflow puts a version's section at the top of its release notes. K
 
 ## Unreleased
 
+- New setting `[items] keep_unequipped`: a crash or closing the game early no longer loses unequipped items and Meseta (US Plus disc, off by default).
 - The admin console's Items page has an item history: what each player picked up, dropped, sold, used or fed, and when.
 - Players are told to choose Quit Game before closing the game, on the How to connect page, in the countdown and in the tips. Otherwise they lose unequipped items.
 - Feeding a mag no longer counts the item twice, which raised a false warning (and was blocked with `[items] enforce`).

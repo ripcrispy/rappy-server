@@ -3320,3 +3320,73 @@ async fn the_server_rolls_drops_once_per_enemy() {
     a.expect_silence().await;
     b.expect_silence().await;
 }
+
+#[tokio::test]
+async fn the_item_keeping_quest_comes_before_the_character_request() {
+    let s = start().await;
+    s.ship.lock().unwrap().keep_unequipped = true;
+    let mut a = connect(s.addr).await;
+    assert_eq!(a.verify(ALICE.1, ALICE.2, PLUS).await.flags, 0);
+    a.login_9e(ALICE.1, ALICE.2).await;
+    let mut got = Vec::new();
+    while got.last() != Some(&gc_quest::CMD_QUEST_BARRIER) {
+        got.push(a.recv().await.0.command);
+    }
+    assert_eq!(got, [0x04, 0x44, 0x13, 0x44, 0x13, 0xAC]);
+
+    // What the game sends while it runs the quest: acknowledgements, the save request, its report, the room name
+    // request, then its character and the lobby it "returns" to.
+    a.send(&packet(0x44, 0, &[0; 0x10])).await;
+    a.send(&packet(0x13, 0, &[0; 0x10])).await;
+    a.send(&packet(0xAC, 0, &[])).await;
+    a.send(&packet(0x96, 0, &[0; 8])).await;
+    let mut report = [0; 0x28];
+    report[0] = 1;
+    a.send(&packet(0xAA, 0, &report)).await;
+    a.send(&packet(0x8A, 0, &[])).await;
+    assert_eq!(a.recv().await.0.command, 0x8A, "nothing else was answered");
+    a.send(&packet(0x6F, 0, &[])).await;
+    let mut leave = player_data("Alice");
+    leave[0] = 0x98;
+    a.send(&leave).await;
+    a.expect_silence().await;
+    a.send(&lobby_change(1)).await;
+    assert_eq!(a.recv().await.0.command, 0x97);
+    assert_eq!(a.recv().await.0.command, 0x95);
+
+    a.enter_lobby("Alice").await; // through the main menu, as without the quest
+}
+
+#[tokio::test]
+async fn a_game_that_does_not_take_the_item_keeping_quest_still_logs_in() {
+    let s = start().await;
+    {
+        let mut ship = s.ship.lock().unwrap();
+        ship.keep_unequipped = true;
+        ship.keep_items_wait = Duration::from_millis(200);
+    }
+    // Ignores the quest: the login goes on after the wait.
+    let mut a = connect(s.addr).await;
+    assert_eq!(a.verify(ALICE.1, ALICE.2, PLUS).await.flags, 0);
+    a.login_9e(ALICE.1, ALICE.2).await;
+    for want in [0x04, 0x44, 0x13, 0x44, 0x13, 0xAC, 0x95] {
+        assert_eq!(a.recv().await.0.command, want);
+    }
+    a.enter_lobby("Alice").await;
+
+    // Crashes on it: the next login goes without, the one after tries again.
+    let mut b = connect(s.addr).await;
+    assert_eq!(b.verify(BOB.1, BOB.2, PLUS).await.flags, 0);
+    b.login_9e(BOB.1, BOB.2).await;
+    assert_eq!(b.recv().await.0.command, 0x04);
+    assert_eq!(b.recv().await.0.command, 0x44);
+    drop(b);
+    let mut b = connect(s.addr).await;
+    b.log_in(BOB).await;
+    drop(b);
+    let mut b = connect(s.addr).await;
+    assert_eq!(b.verify(BOB.1, BOB.2, PLUS).await.flags, 0);
+    b.login_9e(BOB.1, BOB.2).await;
+    assert_eq!(b.recv().await.0.command, 0x04);
+    assert_eq!(b.recv().await.0.command, 0x44);
+}

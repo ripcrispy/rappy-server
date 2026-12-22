@@ -54,6 +54,24 @@ The server follows every team's items, Meseta, enemies and boxes.
 - Without the imported map data, only items and Meseta are followed.
 - Meseta is an estimate: the game doesn't report bank withdrawals and shop sales.
 
+## Keep items after a crash
+
+During online play the game saves only equipped items, so a crash or closing the game early loses the rest. The server
+can prevent that:
+
+```toml
+[items]
+keep_unequipped = true
+```
+
+- It works with the US Plus disc. Other games are left as they are and log in normally.
+- The server changes the running game at each login. Nothing on the disc changes, and closing the game undoes it.
+- Items picked up since the game's last save can still be lost, so **Quit Game** stays the safest way to leave.
+- **It allows copying items**: a player can drop or trade an item, close the game early and still have it. Use it with
+  players you trust.
+- A game that doesn't answer logs in normally after 10 seconds. One that crashes on it logs in normally the next time.
+- The log says for each login whether the items are protected.
+
 ## Drops
 
 Normally the team leader's game decides what drops. The server can do it instead:

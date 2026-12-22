@@ -147,6 +147,10 @@ filter = "info"
 # false: suspicious item actions are only logged and shown on the console's Items page. true: they are blocked too.
 # Leave it off until a few sessions show no warnings for honest play. Default false.
 #enforce = false
+# true: a crash or closing the game early no longer loses unequipped items and Meseta. At login the server changes the
+# running game a little; the change lasts until the game is closed. US Plus disc only; other games are left as they are.
+# It also switches off the game's guard against copying items, so use it with players you trust. Default false.
+#keep_unequipped = false
 
 
 # ---------------------------------------------------------------------------------------------------------------------

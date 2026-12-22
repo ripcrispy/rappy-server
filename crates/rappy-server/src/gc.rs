@@ -7,6 +7,7 @@
 
 use crate::characters;
 use crate::identity::{self, GcCheck};
+use crate::keep_items;
 use crate::mod_commands;
 use crate::moderation;
 use crate::motd;
@@ -44,6 +45,8 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 // (The GC client does not ping on its own: a live player standing still was dropped at 2 minutes.)
 const PING_CHECK: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Time for the `keep_items` quest to load, run and leave (under a second in Dolphin).
+const PATCH_RUN: Duration = Duration::from_secs(60);
 // Global cap on top of the per-IP limits (`IpLimits`).
 const MAX_CONNECTIONS: usize = 256;
 /// After the failed-login burst is used up, one more attempt per minute.
@@ -407,18 +410,80 @@ async fn handle(
 
     // client_config is opaque to the client; nothing is stored in it yet (it matters once a redirect exists).
     out.send(gc::security(guild_card, &[0; 0x20]));
-    out.send(gc::header_only(gc::CMD_REQUEST_PLAYER_DATA, 0).to_vec());
+    // The `keep_items` quest comes first, if wanted; the login goes on at the 0x84 with which the game leaves it.
+    // `in_patch` is when to stop waiting for that. A game that hangs or crashes on it can log in the next time.
+    let mut in_patch = {
+        let mut ship = s.lock();
+        if !ship.keep_unequipped {
+            None
+        } else if ship.keep_items_failed.remove(&guild_card) {
+            warn!(%peer, guild_card, "the item-keeping change did not finish last time: skipped for this login");
+            None
+        } else {
+            ship.keep_items_failed.insert(guild_card);
+            Some(Instant::now() + ship.keep_items_wait)
+        }
+    };
+    let mut save_asked = false;
+    if in_patch.is_some() {
+        info!(%peer, guild_card, "sending the item-keeping change");
+        for p in keep_items::packets() {
+            out.send(p);
+        }
+    } else {
+        out.send(gc::header_only(gc::CMD_REQUEST_PLAYER_DATA, 0).to_vec());
+    }
 
     loop {
-        let (h, mut payload) = tokio::select! {
-            r = read_packet(&mut rd, &mut recv, &[], IDLE_TIMEOUT) => r?,
-            () = out.kill.notified() => return Err(ConnError::Disconnected),
+        let (h, mut payload) = {
+            // Pinned: giving up on the quest must not lose a packet that is half read.
+            let read = read_packet(&mut rd, &mut recv, &[], IDLE_TIMEOUT);
+            tokio::pin!(read);
+            loop {
+                let give_up = in_patch.unwrap_or_else(Instant::now);
+                tokio::select! {
+                    r = &mut read => break r?,
+                    () = out.kill.notified() => return Err(ConnError::Disconnected),
+                    () = tokio::time::sleep_until(give_up.into()), if in_patch.is_some() => {
+                        warn!(%peer, guild_card, "no answer to the item-keeping change: items are not protected");
+                        in_patch = None;
+                        out.send(gc::header_only(gc::CMD_REQUEST_PLAYER_DATA, 0).to_vec());
+                    }
+                }
+            }
         };
         heard.store(true, Ordering::Relaxed);
         let in_lobby = matches!(s.place, Some((Room::Lobby(_), _)));
         let in_game = matches!(s.place, Some((Room::Game(_), _)));
         match h.command {
             gc::CMD_LOGOUT => return Ok(()),
+            gc_quest::CMD_FILE_CHUNK | gc_quest::CMD_OPEN_FILE | gc_quest::CMD_QUEST_BARRIER
+                if in_patch.is_some() =>
+            {
+                // The game took the quest; loading and leaving it may take a slow disc drive a while.
+                in_patch = Some(Instant::now() + PATCH_RUN);
+            }
+            gc_quest::CMD_QUEST_STATISTIC if in_patch.is_some() => {
+                match keep_items::outcome(&payload) {
+                    Some(keep_items::Outcome::Unknown) | None => {
+                        warn!(%peer, guild_card, "the game is not the expected version: items are not protected");
+                    }
+                    Some(outcome) => info!(%peer, guild_card, ?outcome, "the game keeps all items"),
+                }
+            }
+            gc_game::CMD_ROOM_NAME if in_patch.is_some() => out.send(gc_game::room_name(b"")),
+            // The character comes with the 0x61 as usual; the memory card is written once the quest is over.
+            gc_game::CMD_LEAVE_GAME if in_patch.is_some() => {}
+            gc::CMD_SAVE_INFO if in_patch.is_some() => save_asked = true,
+            gc_lobby::CMD_LOBBY_CHANGE if in_patch.is_some() => {
+                in_patch = None;
+                s.lock().keep_items_failed.remove(&guild_card);
+                if save_asked {
+                    s.save_enabled = true;
+                    out.send(gc::enable_save().to_vec());
+                }
+                out.send(gc::header_only(gc::CMD_REQUEST_PLAYER_DATA, 0).to_vec());
+            }
             // A player joining a running quest gets its files after the 0x99 and the game's state after the 0x1D
             // (`ship::join_quest`); otherwise these mean nothing.
             gc::CMD_SERVER_TIME_ACCEPTED if in_game => {

@@ -45,6 +45,7 @@ pub fn apply(ship: &mut Ship, cfg: &Config, content: Content) {
     ship.word_filter = WordFilter::new(&cfg.chat.filtered_words);
     ship.public_address = cfg.gc_login.as_ref().and_then(|g| g.public_address);
     ship.item_enforce = cfg.items.enforce;
+    ship.keep_unequipped = cfg.items.keep_unequipped;
     ship.content_problems = problems(cfg, &content);
     ship.reload_problem = None;
     ship.quests = Arc::new(content.quests);

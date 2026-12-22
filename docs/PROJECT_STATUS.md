@@ -226,9 +226,16 @@ planned.
   (newserv `on_feed_mag`), which the tracker counted as a second one. Tried live 2026-12-22: pick up, drop, feed, sell and bank.
 - 2026-12-23 Found live: the game saves only equipped items during online play and the rest on Quit Game (pso-decomp
   `export_state_to_record`), so closing Dolphin early loses them. The Connect page, the countdown and the tips say so.
+- 2026-12-23 Keeping items, off by default (`[items] keep_unequipped`, `keep_items.rs`): a small quest at login changes six
+  instructions of the running game (newserv `ItemLossPrevention`), so its online saves keep every item and the carried
+  Meseta. The quest checks the six old instructions first (they match the retail US Plus disc) and reports back with
+  0xAA. It switches off the game's guard against copying items. A game that
+  does not answer gets the normal login after 10 s, one that does not finish gets it at its next login.
+  Tried live in Dolphin: joined a team with 4 items, picked up 2, closed Dolphin, came back with all 6 and the Meseta.
+  The login fallback is only tested with simulated clients.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 239/239 (62 protocol, 100 server unit, 2 program, 75 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 243/243 (62 protocol, 102 server unit, 2 program, 77 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main

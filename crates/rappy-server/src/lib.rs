@@ -20,6 +20,7 @@ pub mod http;
 pub mod identity;
 pub mod item_moves;
 pub mod items;
+pub mod keep_items;
 pub mod log_hub;
 pub mod loot;
 pub mod mailbox;

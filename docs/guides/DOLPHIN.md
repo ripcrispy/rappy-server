@@ -13,6 +13,7 @@ The server's public site shows these steps, with the AR code for that server, on
 5. Enter the serial number and access key. Any password works.
 6. **Before you close Dolphin**, choose **Quit Game** and wait for the character select screen. During online play the
    game saves only equipped items; the rest are saved when you quit.
+   The server can [change that](CONTENT.md#keep-items-after-a-crash).
 
 ## How the AR code works
 

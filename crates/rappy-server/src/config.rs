@@ -87,6 +87,8 @@ const RATE_MAX: f64 = 1_000_000.0;
 pub struct ItemsConfig {
     /// Drop item commands that do not add up (newserv disconnects for them); false = only log them.
     pub enforce: bool,
+    /// Change the running game at login so its online saves keep every item (`keep_items`). Retail US Plus only.
+    pub keep_unequipped: bool,
 }
 
 /// `[admin]`: the web admin console (`admin_web`). It is plain HTTP with a password: by default it may only listen
