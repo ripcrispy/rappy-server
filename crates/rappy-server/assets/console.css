@@ -233,13 +233,15 @@ td .badge { margin-left: 0; } /* may start a line of its own */
 .backups td { font-size: var(--text-small); vertical-align: middle; }
 .file { display: flex; align-items: center; gap: .5rem; }
 .table-wrap.short { max-height: 18rem; overflow: auto; }
+.table-wrap.tall { max-height: 32rem; overflow: auto; }
+.moves .icon { width: 1.25rem; height: 1.25rem; margin-right: .5rem; vertical-align: -.25rem; }
 table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
 th { text-align: left; color: var(--muted); font-size: var(--text-small); line-height: 1.25rem; font-weight: 600; white-space: nowrap; }
 th, td { border-bottom: 1px solid var(--line); padding: .625rem 1rem .625rem 0; vertical-align: top; }
 th:last-child, td:last-child { padding-right: 0; }
 tbody tr { transition: background-color .15s; }
 tbody tr:hover { background: var(--raised); }
-.table-wrap.short th { position: sticky; top: 0; background: var(--darker); }
+.table-wrap.short th, .table-wrap.tall th { position: sticky; top: 0; background: var(--darker); }
 
 /* The quest a player is on stays on one line: a wide column in the list, its own line in a `facts` list, and on a
    phone (below) its own line under the name. */
@@ -382,6 +384,7 @@ dialog .actions { justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
   .links { order: 1; flex-basis: calc(100% + 1.5rem); }
   /* One block for each player, so the buttons stay on screen. */
   .stack thead { display: none; }
+  .moves { white-space: normal; }
   .commands td:nth-child(3):not(:empty)::before { content: "Example: "; color: var(--muted); }
   .stack tr { display: block; padding: .75rem 0; border-bottom: 1px solid var(--line); }
   .stack tr:first-child { padding-top: 0; }

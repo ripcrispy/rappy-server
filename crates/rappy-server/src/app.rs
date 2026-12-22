@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::ship::ShipHandle;
-use crate::{admin_web, backup, db, dns, events, gc, moderation, reload, ship, web};
+use crate::{admin_web, backup, db, dns, events, gc, item_moves, moderation, reload, ship, web};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -154,6 +154,12 @@ async fn serve(
         ship.clone(),
         MODERATION_PERIOD,
     ));
+    let (item_db, item_ship) = (db.clone(), ship.clone());
+    tokio::spawn(item_moves::run(
+        db.clone(),
+        ship.clone(),
+        item_moves::SAVE_PERIOD,
+    ));
     if let Some((s, address)) = dns {
         tokio::spawn(dns::serve(s, address, ship.clone()));
     }
@@ -213,6 +219,7 @@ async fn serve(
         () = stopped => {}
     }
     tracing::info!("shutting down");
+    item_moves::flush(&item_db, &item_ship).await;
     Ok(())
 }
 

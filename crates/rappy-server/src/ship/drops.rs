@@ -90,6 +90,7 @@ impl Ship {
             let (request, problem) =
                 follow(&mut g, id, sub, private, server_drops, self.item_enforce);
             relay &= !(server_drops && matches!(sub[0], 0x5F | 0x60 | 0xA2));
+            super::note_moves(&mut self.item_moves, &self.online, &mut g, None);
             if let Some(problem) = problem {
                 relay &= !self.item_enforce;
                 self.report(&g, guild_card, problem, self.item_enforce);
@@ -125,6 +126,18 @@ impl Ship {
             return;
         }
         tracing::warn!(guild_card, reason = %problem.reason, blocked, "item check failed");
+        if let Some((_, m)) = g.slots.members().find(|(_, m)| m.guild_card == guild_card) {
+            self.item_moves.push(crate::item_moves::Row {
+                at: crate::clock::now(),
+                guild_card,
+                player: characters::display_name(gc_lobby::char_name(&m.char_data)),
+                team: characters::display_name(&g.settings.name),
+                place: String::new(),
+                what: if blocked { "Blocked" } else { "Suspicious" }.into(),
+                item: None,
+                note: problem.reason.clone(),
+            });
+        }
         record_item_warning(
             &mut self.online,
             &mut self.item_log,

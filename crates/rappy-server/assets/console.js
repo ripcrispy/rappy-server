@@ -695,6 +695,7 @@ function renderCharacter(player, c) {
 }
 
 async function renderItems() {
+  renderMoves();
   const inTeams = state.players.filter((p) => p.team != null);
   const select = $("#item-player");
   if (itemPlayer == null || !inTeams.some((p) => p.guild_card === itemPlayer)) {
@@ -743,6 +744,55 @@ async function renderItems() {
   const raw = $("#item-raw").checked;
   if (changed("inventory", [raw, items])) $("#inventory").replaceChildren(...items.map((i) => itemCard(i, raw)));
 }
+
+// The history also covers players who are offline, so it has its own player list.
+const MOVES_STEP = 100;
+let movesPlayer = null; // null = everyone
+let movesShown = MOVES_STEP;
+
+function moveItem(m) {
+  if (!m.item) return el("td", {}, m.note);
+  const i = m.item;
+  return el("td", {}, icon(i.icon), guide(i.name, i.wiki),
+    el("span", { class: "gc" }, `${i.detail ? ` · ${i.detail}` : ""}${i.count != null ? ` ×${i.count}` : ""}`));
+}
+
+async function renderMoves() {
+  let r;
+  try {
+    r = await api("/api/item-moves", { guild_card: movesPlayer, limit: movesShown });
+  } catch (err) {
+    $("#moves-note").textContent = err.message;
+    $("#moves-note").hidden = false;
+    return;
+  }
+  if (changed("moves-players", r.players)) {
+    $("#moves-player").replaceChildren(el("option", { value: "" }, "Everyone"),
+      ...r.players.map(([card, name]) => el("option", { value: card }, `${name} (guild card ${card})`)));
+    $("#moves-player").value = movesPlayer ?? "";
+  }
+  $("#moves-note").textContent = `Nothing yet. Item moves in teams are kept for ${r.days} days.`;
+  $("#moves-note").hidden = r.moves.length > 0;
+  $(".moves").hidden = r.moves.length === 0;
+  $("#moves-older").hidden = !r.more;
+  if (changed("moves", r.moves)) $("#moves").replaceChildren(...r.moves.map((m) => el("tr", {},
+    el("td", {}, new Date(m.at * 1000).toLocaleString()),
+    el("td", {}, m.player),
+    el("td", {}, m.what),
+    moveItem(m),
+    el("td", {}, m.place),
+    el("td", {}, m.team))));
+}
+
+$("#moves-player").addEventListener("change", (e) => {
+  movesPlayer = e.target.value ? Number(e.target.value) : null;
+  movesShown = MOVES_STEP;
+  renderMoves();
+});
+$("#moves-older").addEventListener("click", () => {
+  movesShown += MOVES_STEP;
+  renderMoves();
+});
 
 $("#item-player").addEventListener("change", (e) => {
   itemPlayer = Number(e.target.value);

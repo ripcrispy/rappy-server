@@ -1006,6 +1006,8 @@ fn connect(login: Option<SocketAddrV4>) -> String {
          <li>Right-click the game → Properties → AR Codes → Add New, paste this code and tick it:{code}</li>\
          <li>In the game's network settings choose automatic IP, automatic DNS and no proxy, then go online.</li>\
          <li>Enter your serial number and access key. If the game asks for a password, any will do.</li>\
+         <li><b>Before you close Dolphin</b>, choose <b>Quit Game</b> and wait for the character select screen. Otherwise \
+         you can lose every item you don't have equipped.</li>\
          </ol></section>\
          <section class=\"panel\"><h2>Rappy</h2>\
          <p class=\"muted\">Rappy, our own client, is in development. Its download and setup will be here.</p></section>"

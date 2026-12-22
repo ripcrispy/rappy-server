@@ -52,13 +52,27 @@ bind = "127.0.0.1:8090"     # this machine only, unless allow_remote = true
 |---|---|
 | Dashboard | Uptime, counts, problems, recent warnings, backups, the news on the public site, and whether each port can be reached from the internet. That check asks [portchecker.io](https://portchecker.io) when you press the button, and needs a public address (`public_address` under `[gc_login]`, then restart). Closed: check your router and firewall. Private: closed because it is for this computer only. Exposed: for this computer only, but open to the internet. No test: DNS uses UDP, which portchecker.io cannot test |
 | Players & teams | Who is online: character, lobby or team, map, quest. Buttons to message, unstick, kick, mute and ban. |
-| Items | A player's stats, equipped mag, tracked inventory and Meseta (players in teams), and suspicious item activity |
+| Items | A player's stats, equipped mag, tracked inventory and Meseta (players in teams), suspicious item activity, and the [item history](#item-history) |
 | Accounts | Search by account, character, serial or guild card. Suspend, ban, mute, make moderator, or replace a lost access key. |
 | Moderation | Banned, muted and suspended accounts and banned addresses, each with a button to lift it, and the audit log |
 | MOTD | The message of the day: players see it in the game after login, before the main menu. Start from a template or write your own, up to 480 characters and 10 lines (what fits without scrolling). A preview shows it as in the game. Add colours, live details (players online, event, drop rates) and start and end times. Earlier messages are kept, to put up again. Also here: random tips for when no message is up, and a restart or shutdown countdown that warns everyone online (you restart the server yourself). |
 | Console | The live log (filter, pause, download), and a command line with autocomplete and history. `help` lists the commands. |
 | Config | The config file with Check and Save. The old file is kept as `.bak`. |
 | Help | Every in-game command for players and moderators, with examples |
+
+### Item history
+
+At the bottom of the Items page: every item picked up, dropped, bought, received, sold, used or fed to a mag in a team,
+with the time, place and team. Use it when a player says items are missing. Pick a player to see only theirs, also
+when they are offline.
+
+- **Joined team / Left team** show how many items the player had.
+- **Sold or banked**: the game reports both the same way. A quest that takes an item on Pioneer 2 looks the same too.
+- **Received**: a quest reward, a bank withdrawal, a tekked weapon or a trade.
+- **Used up**: gone outside Pioneer 2, such as a Scape Doll.
+- **Suspicious / Blocked**: an item command that did not add up.
+- Kept for 30 days, up to 200,000 entries.
+- Not recorded: offline play, and Challenge and battle quests, which hand out their own equipment.
 
 The public site links to the console when `[admin]` is set. To reach a remote server's console, use an SSH tunnel
 (see [LINUX.md](../../packaging/linux/LINUX.md#admin-console)).

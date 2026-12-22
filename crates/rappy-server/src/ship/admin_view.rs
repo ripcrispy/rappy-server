@@ -292,6 +292,7 @@ fn item_detail(i: &Item) -> String {
         (1, 1) if i[5] > 0 => parts.push(format!("{} slots", i[5])),
         (2, _) => parts.push(format!("level {}", i[2])),
         (3, 2) => parts.push(format!("level {}", u16::from(i[2]) + 1)),
+        (4, _) => parts.push(crate::items::meseta(i).to_string()),
         _ => {}
     }
     parts.join(" · ")

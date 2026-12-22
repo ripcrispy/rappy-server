@@ -3,7 +3,7 @@
 //! Guarded by a std mutex held only for short, non-async sections; packets to other players are queued with
 //! `try_send`, never awaited, so one slow client cannot stall a room.
 
-mod admin_view;
+pub(crate) mod admin_view;
 pub mod chat_commands;
 mod choice_search;
 mod drops;
@@ -312,6 +312,60 @@ fn record_item_warning(
     });
 }
 
+/// Turn what a game's item tracker saw into history rows. `left` is a member already taken out of its slot.
+fn note_moves(
+    rows: &mut Vec<crate::item_moves::Row>,
+    online: &HashMap<u32, Online>,
+    g: &mut Game,
+    left: Option<(u8, &Member)>,
+) {
+    use crate::characters::display_name;
+    use crate::items::What;
+    for m in g.items.take_moves() {
+        let gone = left.filter(|&(id, _)| id == m.client).map(|(_, m)| m);
+        let Some(who) = gone.or(g
+            .slots
+            .slots
+            .get(usize::from(m.client))
+            .and_then(Option::as_ref))
+        else {
+            continue;
+        };
+        let floor = online.get(&who.guild_card).and_then(|o| o.floor);
+        let what = match m.what {
+            What::Joined => "Joined team",
+            What::Left => "Left team",
+            What::PickedUp => "Picked up",
+            What::Dropped => "Dropped",
+            What::Bought => "Bought",
+            What::Received => "Received",
+            What::Removed if g.trades[usize::from(m.client)].is_some() => "Traded",
+            // Selling and banking look the same from here, and both are done on floor 0.
+            What::Removed if floor == Some(0) => "Sold or banked",
+            What::Removed => "Used up",
+            What::Used => "Used",
+            What::Fed => "Fed to mag",
+        };
+        let place = floor.filter(|_| m.item.is_some());
+        rows.push(crate::item_moves::Row {
+            at: m.at,
+            guild_card: who.guild_card,
+            player: display_name(gc_lobby::char_name(&who.char_data)),
+            team: display_name(&g.settings.name),
+            place: place.map_or_else(String::new, |f| {
+                admin_view::floor_name(g.settings.episode, f)
+            }),
+            what: what.into(),
+            item: m.item,
+            note: match (m.item, m.carried) {
+                (Some(_), _) => String::new(),
+                (None, 1) => "with 1 item".into(),
+                (None, n) => format!("with {n} items"),
+            },
+        });
+    }
+}
+
 pub struct Ship {
     /// Shown in the HUD (header entry of the game list).
     pub name: Vec<u8>,
@@ -351,6 +405,8 @@ pub struct Ship {
     dice: crate::loot::Dice,
     /// Challenge stages finished since the connection task last saved them (`take_finished_stages`).
     finished_stages: Vec<crate::challenge::Run>,
+    /// Item history rows since they were last saved (`take_item_moves`).
+    item_moves: Vec<crate::item_moves::Row>,
     /// The last item checks that failed (newest last), for the admin console.
     item_log: std::collections::VecDeque<ItemWarning>,
     /// Holiday event of each lobby (newserv `Lobby::event`; names in `gc_lobby::EVENT_NAMES`).
@@ -396,6 +452,7 @@ impl Ship {
             item_names: Arc::default(),
             growth: None,
             item_log: std::collections::VecDeque::new(),
+            item_moves: Vec::new(),
         }
     }
 
@@ -416,6 +473,11 @@ impl Ship {
         for lobby in 0..LOBBY_COUNT {
             self.set_lobby_event(lobby, event);
         }
+    }
+
+    /// Item history since the last call; the caller saves it (`item_moves`).
+    pub fn take_item_moves(&mut self) -> Vec<crate::item_moves::Row> {
+        std::mem::take(&mut self.item_moves)
     }
 
     /// Entering a room: games start on floor 0 (Pioneer 2 / the Lab); lobbies have none.
@@ -879,6 +941,7 @@ impl Ship {
             // A partner still waiting gets its cancel when it next sends 0xD2 or 0xD4.
             g.trades[id as usize] = None;
             g.items.leave(id);
+            note_moves(&mut self.item_moves, &self.online, g, Some((id, &m)));
             g.player_syncs[id as usize] = None;
             g.quest.joining[id as usize] = quest_play::Joining::No;
             let was_loading_quest = std::mem::take(&mut g.quest.loading[id as usize]);

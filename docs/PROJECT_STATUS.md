@@ -221,9 +221,14 @@ planned.
 - 2026-12-22 Dashboard: whether each port can be reached from the internet (`port_check.rs`, asks portchecker.io on a
   button press, only for a public address; DNS is UDP and cannot be checked; HTTPS client: `ureq` with rustls), and a
   Copy button at each backup. `backup restore --from` takes a file name alone from the backups folder.
+- 2026-12-22 Item history (`item_moves.rs`, migration 0014): the tracker's moves, saved every 5 s and on a clean stop, shown
+  on the console's Items page for 30 days. Fixed with it: after 6x28 the client also sends a 6x29 for the fed item
+  (newserv `on_feed_mag`), which the tracker counted as a second one. Tried live 2026-12-22: pick up, drop, feed, sell and bank.
+- 2026-12-23 Found live: the game saves only equipped items during online play and the rest on Quit Game (pso-decomp
+  `export_state_to_record`), so closing Dolphin early loses them. The Connect page, the countdown and the tips say so.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 234/234 (61 protocol, 97 server unit, 2 program, 74 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 239/239 (62 protocol, 100 server unit, 2 program, 75 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main

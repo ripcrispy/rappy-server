@@ -87,6 +87,7 @@ pub const TEMPLATES: &[(&str, &str)] = &[
 
 /// Tips to start from, one per line. The numbers are the ones `web.rs` `stat_help` gives.
 pub const TIPS: &str = "\
+Always choose Quit Game before you close the game, or you can lose the items you don't have equipped.
 Each POW level of your mag adds 2 ATP, so your weapons hit harder.
 Each DEF level of your mag adds 1 DFP.
 Each DEX level of your mag adds 0.5 ATA, so your attacks hit more often.

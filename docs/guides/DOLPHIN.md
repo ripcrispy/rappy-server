@@ -11,6 +11,8 @@ The server's public site shows these steps, with the AR code for that server, on
 3. Right-click the game → Properties → AR Codes → Add New, paste the server's code and tick it.
 4. In the game's network settings choose automatic IP, automatic DNS and no proxy, then go online.
 5. Enter the serial number and access key. Any password works.
+6. **Before you close Dolphin**, choose **Quit Game** and wait for the character select screen. During online play the
+   game saves only equipped items; the rest are saved when you quit.
 
 ## How the AR code works
 
@@ -55,4 +57,5 @@ Dolphin.exe -C Dolphin.Core.BBA_BUILTIN_IP=127.0.0.2
 |---|---|
 | No.102 at "Connecting to the DNS server" | The AR code isn't active (cheats off, or the code unticked) |
 | No.101 | Nothing answered: the server isn't running, or (same PC) Dolphin was started without `BBA_BUILTIN_IP` |
+| Items missing after playing | Dolphin was closed without **Quit Game** (step 6). After a lost connection, press Start on the message first |
 | "The network information file … is corrupt" | The network settings save broke in Dolphin's GCI-folder card mode. Remove it from the memory card folder and enter the settings again. |

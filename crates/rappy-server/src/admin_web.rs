@@ -12,7 +12,7 @@ use crate::countdown::{self, Countdown};
 use crate::http::{self, Request};
 use crate::log_hub::hub;
 use crate::port_check::Ports;
-use crate::{backup, moderation, motd, news};
+use crate::{backup, item_moves, moderation, motd, news};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -322,6 +322,51 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 Err(e) => json_response(200, &json!({ "items": [], "note": e }), ""),
             }
         }
+        ("POST", "/api/item-moves") => {
+            #[derive(Deserialize)]
+            struct Which {
+                /// None: everyone.
+                guild_card: Option<u32>,
+                limit: u32,
+            }
+            let which = match body::<Which>(&req) {
+                Ok(w) => w,
+                Err(e) => return e,
+            };
+            let limit = which.limit.min(ITEM_MOVES_MAX);
+            let read = blocking(site, move |conn| {
+                let e = |e: rusqlite::Error| e.to_string();
+                // One more than asked for tells whether there are older ones.
+                let rows = item_moves::latest(conn, which.guild_card, limit + 1).map_err(e)?;
+                Ok((rows, item_moves::players(conn).map_err(e)?))
+            });
+            let (rows, players) = match read.await {
+                Ok(r) => r,
+                Err(e) => return error(500, &e),
+            };
+            let names = {
+                let ship = site.ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+                ship.item_names.clone()
+            };
+            let more = rows.len() > limit as usize && limit < ITEM_MOVES_MAX;
+            let moves: Vec<_> = rows
+                .iter()
+                .take(limit as usize)
+                .map(|r| {
+                    json!({
+                        "at": r.at,
+                        "player": r.player,
+                        "team": r.team,
+                        "place": r.place,
+                        "what": r.what,
+                        "item": r.item.as_ref().map(|i| crate::ship::admin_view::ItemView::new(i, &names)),
+                        "note": r.note,
+                    })
+                })
+                .collect();
+            let answer = json!({ "moves": moves, "players": players, "more": more, "days": item_moves::KEEP_DAYS });
+            json_response(200, &answer, "")
+        }
         ("GET", "/api/state") => {
             let snapshot = site
                 .ctx
@@ -360,6 +405,8 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
 
 /// Moderation actions listed on the Moderation tab.
 const AUDIT_SHOWN: u32 = 100;
+/// Most rows of the item history in one answer.
+const ITEM_MOVES_MAX: u32 = 2000;
 /// News posts and log problems on the dashboard.
 const NEWS_SHOWN: u32 = 20;
 const LOG_PROBLEMS_SHOWN: usize = 10;
@@ -873,6 +920,37 @@ mod tests {
         assert_eq!(motd("/api/motd/countdown/cancel", "{}").await.0, 200);
         let (_, _, list) = request(addr, get("/api/motd", &cookie)).await;
         assert!(list.contains(r#""countdown":null"#), "{list}");
+        {
+            let db = db.lock().unwrap();
+            let gc = crate::identity::create_account(&db, "mover").unwrap() as u32;
+            let mut item = [0u8; 0x14];
+            (item[0], item[16]) = (4, 50);
+            let row = |item, note: &str| item_moves::Row {
+                at: crate::clock::now(),
+                guild_card: gc,
+                player: "Ash".into(),
+                team: "Hunters".into(),
+                place: String::new(),
+                what: "Dropped".into(),
+                item,
+                note: note.into(),
+            };
+            item_moves::save(&db, &[row(None, "older"), row(Some(item), "")]).unwrap();
+        }
+        let moves =
+            |body: &'static str| request(addr, post("/api/item-moves", body, &cookie, origin));
+        let (_, _, one) = moves(r#"{"guild_card":null,"limit":1}"#).await;
+        assert!(
+            one.contains("\"more\":true")
+                && one.contains("\"detail\":\"50\"")
+                && !one.contains("older"),
+            "{one}"
+        );
+        let (_, _, none) = moves(r#"{"guild_card":99999,"limit":9}"#).await;
+        assert!(
+            none.contains("\"moves\":[]") && none.contains("Ash"),
+            "{none}"
+        );
         for path in ["/api/dashboard", "/api/moderation", "/api/motd"] {
             assert_eq!(request(addr, get(path, "")).await.0, 401);
         }

@@ -2,6 +2,12 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## Unreleased
+
+- The admin console's Items page has an item history: what each player picked up, dropped, sold, used or fed, and when.
+- Players are told to choose Quit Game before closing the game, on the How to connect page, in the countdown and in the tips. Otherwise they lose unequipped items.
+- Feeding a mag no longer counts the item twice, which raised a false warning (and was blocked with `[items] enforce`).
+
 ## 0.3.2
 
 - Moderators have an orange arrow and an orange name in lobbies, and nobody else can use orange.

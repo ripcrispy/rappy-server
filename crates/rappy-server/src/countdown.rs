@@ -25,6 +25,10 @@ pub struct Countdown {
     _task: AbortOnDrop,
 }
 
+/// During online play the game saves only equipped items; the rest are saved on Quit Game (pso-decomp
+/// `export_state_to_record`), so a player who just closes the game loses them.
+const SAVE_YOUR_ITEMS: &str = "Choose Quit Game to save\nyour items.";
+
 fn text(what: What, minutes: u32) -> String {
     let (will, now) = match what {
         What::Restart => ("restart", "restarting"),
@@ -32,8 +36,8 @@ fn text(what: What, minutes: u32) -> String {
     };
     match minutes {
         0 => format!("The server is {now} now."),
-        1 => format!("The server will {will}\nin 1 minute."),
-        n => format!("The server will {will}\nin {n} minutes."),
+        1 => format!("The server will {will}\nin 1 minute.\n{SAVE_YOUR_ITEMS}"),
+        n => format!("The server will {will}\nin {n} minutes.\n{SAVE_YOUR_ITEMS}"),
     }
 }
 
@@ -88,6 +92,7 @@ mod tests {
         assert_eq!(steps(10).collect::<Vec<_>>(), [10, 5, 1, 0]);
         assert_eq!(steps(1).collect::<Vec<_>>(), [1, 0]);
         assert!(text(What::Restart, 5).contains("restart\nin 5 minutes"));
-        assert!(text(What::Shutdown, 0).contains("shutting down now"));
+        assert!(text(What::Shutdown, 1).ends_with(SAVE_YOUR_ITEMS));
+        assert_eq!(text(What::Shutdown, 0), "The server is shutting down now.");
     }
 }

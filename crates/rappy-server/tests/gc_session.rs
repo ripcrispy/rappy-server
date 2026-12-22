@@ -3168,6 +3168,20 @@ async fn items_are_tracked_and_bad_item_commands_logged_or_blocked() {
         (inv.len(), inv[0].kind, inv[0].id.as_str()),
         (1, "Saber", "00010005")
     );
+    // The history says what became of the weapon, whoever's client reported it.
+    let history = |s: &Server| -> Vec<(u32, String, String)> {
+        let rows = s.ship.lock().unwrap().take_item_moves();
+        rows.into_iter()
+            .map(|r| (r.guild_card, r.what, r.note))
+            .collect()
+    };
+    let seen = history(&s);
+    let bobs: Vec<&str> = seen
+        .iter()
+        .filter(|r| r.0 == GC_BOB)
+        .map(|r| r.1.as_str())
+        .collect();
+    assert_eq!(bobs, ["Joined team", "Picked up", "Suspicious", "Blocked"]);
     let character = |gc| s.ship.lock().unwrap().player_character(gc);
     let bob = character(GC_BOB).unwrap();
     assert_eq!(
@@ -3175,6 +3189,10 @@ async fn items_are_tracked_and_bad_item_commands_logged_or_blocked() {
         (1, 8, true)
     );
     assert!(character(0xDEAD).is_none(), "nobody");
+    drop(b);
+    a.recv().await; // 0x66
+    let left = (GC_BOB, "Left team".to_string(), "with 1 item".to_string());
+    assert_eq!(history(&s), [left]);
 }
 
 /// 6x5D: `amount` Meseta dropped as item `id` on floor 1.

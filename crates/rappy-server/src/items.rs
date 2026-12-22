@@ -25,6 +25,8 @@ pub type Item = [u8; 0x14];
 const MAG: u8 = 2;
 const TOOL: u8 = 3;
 const MESETA: u8 = 4;
+/// Stands for the player's Meseta in a 6x29.
+const MESETA_ID: u32 = 0xFFFF_FFFF;
 /// Most Meseta a player can carry, and a bank can hold.
 pub const MESETA_MAX: u32 = 999_999;
 /// First ID of items the server creates (newserv `next_game_item_id`), clear of the clients' ranges.
@@ -138,8 +140,47 @@ struct Purse {
     reported: bool,
 }
 
+/// What happened to an item, or to the player's whole inventory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum What {
+    Joined,
+    Left,
+    PickedUp,
+    Dropped,
+    Bought,
+    /// A quest reward, a bank withdrawal, a tekked weapon or the other side of a trade.
+    Received,
+    /// Deleted by the player's own game: sold, banked, traded away or taken by a quest.
+    Removed,
+    Used,
+    Fed,
+}
+
+/// One entry of the item history (`item_moves`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Move {
+    pub at: i64,
+    pub client: u8,
+    pub what: What,
+    /// With the quantity that moved; None for `Joined` and `Left`.
+    pub item: Option<Item>,
+    /// Items in the inventory afterwards (`Left`: until then).
+    pub carried: usize,
+}
+
+/// The 6x29 a client sends right after a 6x28 (feeding) or 6x5D (dropping part of a stack or Meseta) to take the item
+/// out of its inventory: part of that move, not one of its own.
+#[derive(Debug, Clone, Copy)]
+struct Follow {
+    /// None: some stack, whose ID the 6x5D does not tell.
+    id: Option<u32>,
+    amount: u32,
+}
+
 #[derive(Debug)]
 pub struct Tracker {
+    moves: Vec<Move>,
+    follows: [Option<Follow>; 4],
     /// Floor items by ID.
     floor: HashMap<u32, FloorItem>,
     inventories: [Option<Vec<Item>>; 4],
@@ -158,6 +199,8 @@ pub struct Tracker {
 impl Default for Tracker {
     fn default() -> Self {
         Self {
+            moves: Vec::new(),
+            follows: Default::default(),
             floor: HashMap::new(),
             inventories: Default::default(),
             purses: Default::default(),
@@ -209,6 +252,22 @@ impl Tracker {
             *next = id;
         }
         self.inventories[c] = Some(items);
+        self.moved(client, What::Joined, None);
+    }
+
+    fn moved(&mut self, client: u8, what: What, item: Option<Item>) {
+        self.moves.push(Move {
+            at: crate::clock::now(),
+            client,
+            what,
+            item,
+            carried: self.inventory(client).map_or(0, <[Item]>::len),
+        });
+    }
+
+    /// What happened since the last call.
+    pub fn take_moves(&mut self) -> Vec<Move> {
+        std::mem::take(&mut self.moves)
     }
 
     /// The character a player entered with; `mag` is the place of its equipped mag in the inventory.
@@ -259,6 +318,12 @@ impl Tracker {
     }
 
     pub fn leave(&mut self, client: u8) {
+        if self.inventory(client).is_some() {
+            self.moved(client, What::Left, None);
+        }
+        if let Some(f) = self.follows.get_mut(usize::from(client)) {
+            *f = None;
+        }
         if let Some(inv) = self.inventories.get_mut(usize::from(client)) {
             *inv = None;
         }
@@ -359,6 +424,12 @@ impl Tracker {
         }
     }
 
+    fn follow_up(&mut self, client: u8, id: Option<u32>, amount: u32) {
+        if let Some(f) = self.follows.get_mut(usize::from(client)) {
+            *f = Some(Follow { id, amount });
+        }
+    }
+
     fn inv(&mut self, client: u8) -> Result<&mut Vec<Item>, Problem> {
         self.inventories
             .get_mut(usize::from(client))
@@ -454,18 +525,23 @@ impl Tracker {
                     if let Some(c) = self.character_mut(sender) {
                         c.use_material(&used);
                     }
+                    self.moved(sender, What::Used, Some(used));
                 }
             }
-            // Feed a mag: the mag must be there; one of the fed item is used up.
+            // Feed a mag: both must be there. The client takes the fed item out with a 6x29 (newserv `on_feed_mag`).
             0x28 => {
                 let mag = u32_at(sub, 4).ok_or_else(short)?;
                 self.position(sender, mag)?;
-                let fed = self.take(sender, u32_at(sub, 8).ok_or_else(short)?, 1)?;
+                let id = u32_at(sub, 8).ok_or_else(short)?;
+                let at = self.position(sender, id)?;
+                let mut fed = self.inv(sender)?[at];
+                set_single(&mut fed);
+                self.follow_up(sender, Some(id), 1);
+                self.moved(sender, What::Fed, Some(fed));
                 if let Some(growth) = self.growth.clone()
                     && let Some((class, section_id)) =
                         self.character(sender).map(|c| (c.class, c.section_id))
                 {
-                    // Taking the fed item may have moved the mag.
                     let at = self.position(sender, mag)?;
                     let mag = &mut self.inv(sender)?[at];
                     if mag[0] == MAG {
@@ -484,10 +560,26 @@ impl Tracker {
             0x29 => {
                 let id = u32_at(sub, 4).ok_or_else(short)?;
                 let amount = u32_at(sub, 8).ok_or_else(short)?;
-                if id != 0xFFFF_FFFF {
-                    self.take(sender, id, amount)?;
-                } else if let Some(p) = self.purses.get_mut(usize::from(sender)) {
-                    p.have = p.have.saturating_sub(amount);
+                let follow = self
+                    .follows
+                    .get_mut(usize::from(sender))
+                    .and_then(Option::take)
+                    .is_some_and(|f| {
+                        f.amount == amount && f.id.map_or(id != MESETA_ID, |of| of == id)
+                    });
+                let gone = if id != MESETA_ID {
+                    self.take(sender, id, amount)?
+                } else {
+                    if let Some(p) = self.purses.get_mut(usize::from(sender)) {
+                        p.have = p.have.saturating_sub(amount);
+                    }
+                    let mut money = [0; 0x14];
+                    money[0] = MESETA;
+                    money[16..].copy_from_slice(&amount.to_le_bytes());
+                    money
+                };
+                if !follow {
+                    self.moved(sender, What::Removed, Some(gone));
                 }
             }
             // Drop a whole item on the floor.
@@ -496,12 +588,14 @@ impl Tracker {
                 let (x, z) = f32_at(sub, 0x0C).zip(f32_at(sub, 0x14)).ok_or_else(short)?;
                 let item = self.take(sender, u32_at(sub, 8).ok_or_else(short)?, 0)?;
                 self.put(FloorItem { floor, x, z, item });
+                self.moved(sender, What::Dropped, Some(item));
             }
             // Create an inventory item (quest rewards, a received trade).
             0x2B => {
                 let item = item_at(sub, 4).ok_or_else(short)?;
                 self.seen(item_id(&item));
                 self.give(sender, item)?;
+                self.moved(sender, What::Received, Some(item));
             }
             // Picked up by the player named at byte 4: the leader's client sends it in answer to that player's 6x5A,
             // or a player for itself.
@@ -525,6 +619,7 @@ impl Tracker {
                     self.put(found);
                     return Err(e);
                 }
+                self.moved(picker, What::PickedUp, Some(found.item));
             }
             // Destroyed floor item (the leader, when a floor holds too many).
             0x5C | 0x63 => {
@@ -544,12 +639,16 @@ impl Tracker {
                 self.hand_out(sender, amount);
                 self.seen(item_id(&item));
                 self.put(FloorItem { floor, x, z, item });
+                let id = (item[0] == MESETA).then_some(MESETA_ID);
+                self.follow_up(sender, id, if id.is_some() { amount } else { stack(&item) });
+                self.moved(sender, What::Dropped, Some(item));
             }
             // Bought from a shop.
             0x5E => {
                 let item = item_at(sub, 4).ok_or_else(short)?;
                 self.seen(item_id(&item));
                 self.give(sender, item)?;
+                self.moved(sender, What::Bought, Some(item));
             }
             // An enemy or box drop: the leader's client rolls drops.
             0x5F => {
@@ -657,6 +756,54 @@ mod tests {
         assert_eq!((c.level, c.stats[ATP]), (1, 42));
         t.leave(0);
         assert!(t.character(0).is_none());
+    }
+
+    /// Feeding and dropping part of a stack end with a 6x29 of their own, which is not a second move.
+    #[test]
+    fn moves_are_noted_once() {
+        let mut t = Tracker::default();
+        let mut mag = [0u8; 0x14];
+        mag[0] = MAG;
+        t.join(0, vec![mag, tool(0, 5), weapon(1)], true);
+        let ids = [A, A + 1, A + 2].map(u32::to_le_bytes);
+        let delete = |id: &[u8; 4], n: u32| sub(0x29, 3, 0, &[(4, id), (8, &n.to_le_bytes())]);
+        let steps = [
+            sub(0x28, 3, 0, &[(4, &ids[0]), (8, &ids[1])]),
+            delete(&ids[1], 1),
+            sub(
+                0x5D,
+                10,
+                0,
+                &[(4, &[1, 0]), (16, &with_id(tool(0, 2), A + 9))],
+            ),
+            delete(&ids[1], 2),
+            sub(0x27, 2, 0, &[(4, &ids[1])]),
+            delete(&ids[1], 1), // sold
+            sub(0x2A, 6, 0, &[(6, &[1, 0]), (8, &ids[2])]),
+        ];
+        for s in &steps {
+            t.apply(0, true, s).unwrap();
+        }
+        t.leave(0);
+        t.leave(0);
+        let seen: Vec<_> = t
+            .take_moves()
+            .iter()
+            .map(|m| (m.what, m.item.map(|i| stack(&i)), m.carried))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (What::Joined, None, 3),
+                (What::Fed, Some(1), 3),
+                (What::Dropped, Some(2), 3),
+                (What::Used, Some(1), 2 + 1),
+                (What::Removed, Some(1), 1 + 1),
+                (What::Dropped, Some(1), 1),
+                (What::Left, None, 1),
+            ]
+        );
+        assert!(t.take_moves().is_empty());
     }
 
     #[test]

@@ -151,6 +151,19 @@
           <ul id="warnings" class="rows"></ul>
         </section>
       </div>
+      <section class="panel">
+        <h2>Item history</h2>
+        <div class="toolbar">
+          <label for="moves-player">Player</label>
+          <select id="moves-player"></select>
+          <button id="moves-older" class="ghost" type="button" hidden>Show older</button>
+        </div>
+        <p id="moves-note" class="muted"></p>
+        <div class="table-wrap tall"><table class="stack nowrap moves">
+          <thead><tr><th>When</th><th>Player</th><th>What</th><th>Item</th><th>Where</th><th>Team</th></tr></thead>
+          <tbody id="moves"></tbody>
+        </table></div>
+      </section>
     </section>
 
     <section id="tab-accounts" role="tabpanel" aria-labelledby="open-accounts" hidden>
