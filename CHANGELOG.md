@@ -2,7 +2,7 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
-## Unreleased
+## 0.3.3
 
 - New chat commands: `$exit` leaves a quest, or a lobby for the main menu. `$matcount` shows the materials you have used. `$ping` shows the delay to the server. `$minlevel` and `$maxlevel` set who can join your team.
 - Teams stay open for 30 minutes after everyone has left, with their enemies, doors and floor items; `$persist` turns that off for a team. The admin console counts down the time left and has a button to close an empty team. `$swa` lets one switch open doors made for several players. Neither applies during quests.
