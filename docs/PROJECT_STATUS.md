@@ -233,9 +233,32 @@ planned.
   does not answer gets the normal login after 10 s, one that does not finish gets it at its next login.
   Tried live in Dolphin: joined a team with 4 items, picked up 2, closed Dolphin, came back with all 6 and the Meseta.
   The login fallback is only tested with simulated clients.
+- 2026-12-23 Giving items from the console (`give <who> <item>`, Give item on the Items page, Give in the item history):
+  a 6x5D at the player's last reported position (newserv `$item`), tracked, in the item history and audited.
+  S-rank weapons cannot be made by name. Not tried live yet.
+- 2026-12-23 Item picker and item sets (`catalog.rs`): the picker offers only what fits an item and warns about class and
+  level; `[[items.sets]]` with a built-in Supply crate. All 767 items of the imported tables can be made at their limits
+  and read back. Checked in a browser with sample answers (1280 px and 375 px). Not tried live yet. Mags cannot be given
+  photon blasts.
+- 2026-12-23 Chat commands `$exit` (6x73 in a quest, main menu from a lobby), `$matcount` (counters in the character's item
+  slots 8-12, kept by the sanitiser, plus materials used in the team), `$minlevel` and `$maxlevel` (joining only, also for
+  Meet; shown in `$li`). In a team without a quest `$exit` points to Quit Game: leaving there needs a change to the running
+  game (newserv `ExitAnywhere`). Not tried live yet.
+- 2026-12-23 Teams that stay open (`ship/open_teams.rs`; on for every new team, `$persist` turns it off): 30 minutes after everyone has left, one empty team per
+  player, not kept once a quest starts or over a server restart. The next player leads it and gets its state from the
+  server (enemies, boxes, doors, floor items, quest flags) the way a joiner of a running quest does; without imported
+  maps only items and quest flags. An empty one-person team lets one player in, whoever comes first.
+  The console counts down the time left and can close an empty team (`close <team number>`, audited; checked in a browser
+  with sample answers). The in-game list has 64 places, teams with players first.
+- 2026-12-23 `$ping` (0x1D, timed until the game answers). Optimisation pass: TCP_NODELAY on game connections, config
+  reload off the async runtime, icon cached for a day, link-time optimisation for releases. Measured with 160 players:
+  under 1 µs per game command, 0.15 ms per admin panel refresh, so the global ship lock stays.
+- 2026-12-23 One switch opens doors for several players (`$swa`, chosen by the leader, not in quests; needs imported maps):
+  6x0B for each door that lists the switch. The imported free-play maps have such doors in the Caves, Ruins and Episode 2.
+  Neither command tried live yet.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 243/243 (62 protocol, 102 server unit, 2 program, 77 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 261/261 (63 protocol, 113 server unit, 2 program, 83 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main
@@ -257,6 +280,16 @@ planned.
   Only sub_version 0x36 accepted.
 - Main menu: Go to lobby, Information (if configured), Disconnect, Clear license. Information text, quests, the word filter and events reload when the files change. Chat commands for players and moderators (no in-game IP bans or role changes); the word
   filter is plain substring matching (escapes or spacing get past it). Characters are recorded but never sent back to clients (save-only).
+
+## Planned features
+- Rare drop announcements: tell the team, or everyone online, when someone finds a rare. Who sees it is still open.
+- Event rewards: a set of items for joining during an event or finishing a chosen quest. Needs saved gifts that wait until
+  the player is in a team.
+- Improvements menu (after the current features are tested live): optional changes to the running US Plus game, chosen by
+  each player and applied at login the way `[items] keep_unequipped` is. The changes are in newserv's
+  `system/client-functions`. Start with enemy HP bars, rare alerts, bug fixes, no rare selling and item details, one at a
+  time and off by default. Check first: that they work together with `keep_unequipped`; and the shared bank and the four
+  button layouts, which both keep data in temporary character slot 3. `$exit` without a quest needs it too.
 
 ## Next concrete task
 More live testing with Dolphin (docs/guides/DOLPHIN.md): create and join games, guild cards, info board,

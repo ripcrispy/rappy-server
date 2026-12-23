@@ -121,6 +121,7 @@
       <div id="item-pick" class="toolbar" hidden>
         <label for="item-player">Player</label>
         <select id="item-player"></select>
+        <button id="item-give" type="button">Give item</button>
       </div>
       <div id="character" class="split level" hidden>
         <section class="panel">
@@ -160,7 +161,7 @@
         </div>
         <p id="moves-note" class="muted"></p>
         <div class="table-wrap tall"><table class="stack nowrap moves">
-          <thead><tr><th>When</th><th>Player</th><th>What</th><th>Item</th><th>Where</th><th>Team</th></tr></thead>
+          <thead><tr><th>When</th><th>Player</th><th>What</th><th>Item</th><th>Where</th><th aria-label="Actions"></th></tr></thead>
           <tbody id="moves"></tbody>
         </table></div>
       </section>
@@ -353,8 +354,15 @@
             <tr><td><code>$help</code></td><td>Lists the commands in the game</td><td></td></tr>
             <tr><td><code>$li</code></td><td>Shows the lobby or team you are in, and who is there</td><td></td></tr>
             <tr><td><code>$si</code></td><td>Shows uptime, players online and teams</td><td></td></tr>
+            <tr><td><code>$ping</code></td><td>Shows the delay between your game and the server</td><td></td></tr>
             <tr><td><code>$password [text]</code></td><td>Locks your team; without a text, unlocks it (leader)</td><td><code>$password rappy</code></td></tr>
             <tr><td><code>$solo</code></td><td>Closes or opens your team, while alone in it (leader)</td><td></td></tr>
+            <tr><td><code>$minlevel &lt;level&gt;</code></td><td>Sets the lowest level that can join your team; without a level, no limit (leader)</td><td><code>$minlevel 20</code></td></tr>
+            <tr><td><code>$maxlevel &lt;level&gt;</code></td><td>Sets the highest level that can join your team; without a level, no limit (leader)</td><td><code>$maxlevel 80</code></td></tr>
+            <tr><td><code>$persist</code></td><td>Closes your team as soon as everyone has left, instead of after 30 minutes, or stops that; not in quests (leader)</td><td></td></tr>
+            <tr><td><code>$swa</code></td><td>One switch opens doors made for several players, or stops that; not in quests (leader)</td><td></td></tr>
+            <tr><td><code>$exit</code></td><td>Leaves the quest and the team; in a lobby, goes to the main menu</td><td></td></tr>
+            <tr><td><code>$matcount</code></td><td>Shows how many materials you have used</td><td></td></tr>
             <tr><td><code>$arrow &lt;colour&gt;</code></td><td>Sets the arrow above your head, in lobbies</td><td><code>$arrow pink</code></td></tr>
             <tr><td><code>$$</code></td><td>Starts a normal chat message with a $</td><td><code>$$5 for a Saber</code></td></tr>
           </tbody>
@@ -392,6 +400,40 @@
   </main>
 
   <p id="notice" role="status" hidden></p>
+  <dialog id="picker" aria-labelledby="picker-title">
+    <h2 id="picker-title"></h2>
+    <div id="picker-find">
+      <div class="toolbar">
+        <input id="picker-search" type="search" placeholder="Search items" aria-label="Search items" autocomplete="off">
+        <select id="picker-kind" aria-label="Kind of item">
+          <option value="">Everything</option>
+          <option value="set">Item sets</option>
+          <option value="sword gun cane">Weapons</option>
+          <option value="armor">Armor</option>
+          <option value="shield">Shields</option>
+          <option value="unit">Units</option>
+          <option value="mag">Mags</option>
+          <option value="tool meseta">Tools and Meseta</option>
+          <option value="disk">Technique disks</option>
+        </select>
+        <label><input id="picker-rare" type="checkbox"> Rare only</label>
+      </div>
+      <ul id="picker-list" class="picks"></ul>
+      <p id="picker-more" class="muted small"></p>
+    </div>
+    <div id="picker-item" hidden>
+      <div id="picker-chosen" class="chosen"></div>
+      <div id="picker-fields" class="choices"></div>
+      <p id="picker-error" class="error" role="alert"></p>
+      <ul id="picker-warnings" class="warn"></ul>
+      <p class="muted small">Dropped at their feet. Anyone can take it.</p>
+    </div>
+    <div class="actions">
+      <button id="picker-back" class="ghost" type="button" hidden>Back</button>
+      <button id="picker-cancel" class="ghost" type="button">Cancel</button>
+      <button id="picker-give" type="button" hidden>Give</button>
+    </div>
+  </dialog>
   <dialog id="ask" aria-labelledby="ask-title">
     <form method="dialog">
       <h2 id="ask-title"></h2>

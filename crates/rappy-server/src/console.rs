@@ -26,6 +26,16 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "Players",
+        "give <who> <item>",
+        "put an item or a set at a player's feet, e.g. Monomate x5",
+    ),
+    (
+        "Players",
+        "close <team number>",
+        "close an empty team now; its floor items are lost",
+    ),
+    (
+        "Players",
         "kick <who> [reason]",
         "disconnect a player (they can reconnect)",
     ),
@@ -131,6 +141,8 @@ pub async fn run(ctx: &Context, line: &str) -> String {
                 .player_items(gc),
             Err(e) => Err(e),
         },
+        "give" => give(ctx, rest).await,
+        "close" => close(ctx, rest).await,
         "ann" if rest.is_empty() => Err("usage: ann <text>".into()),
         "ann" => {
             let notice = rappy_protocol::gc_game::text_message(format!("\tE{rest}").as_bytes());
@@ -154,7 +166,7 @@ pub async fn run(ctx: &Context, line: &str) -> String {
             })
             .await
         }
-        "reload" => match reload::load(&ctx.config_path) {
+        "reload" => match reload::load_blocking(ctx.config_path.clone()).await {
             Ok((cfg, content)) => {
                 let n = content.quests.len();
                 reload::apply(
@@ -306,6 +318,52 @@ async fn warp(ctx: &Context, rest: &str) -> Result<String, String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .warp_player(gc, floor)
+}
+
+async fn give(ctx: &Context, rest: &str) -> Result<String, String> {
+    let (who, item) = split_who(rest);
+    if item.is_empty() {
+        return Err("usage: give <who> <item>".into());
+    }
+    let gc = resolve(ctx, who).await?;
+    let done = {
+        let mut ship = ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+        let sets = ship.item_sets.clone();
+        let items = ship.catalog.parse(&ship.item_names, &sets, item)?;
+        let set = sets.iter().find(|s| s.name.eq_ignore_ascii_case(item));
+        ship.give_items(gc, &items, set.map(|s| s.name.as_str()))?
+    };
+    let (db, detail) = (ctx.db.clone(), done.clone());
+    let audited = blocking(move || {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        moderation::audit(&conn, ACTOR, "give-item", &gc.to_string(), &detail)
+            .map_err(|e| e.to_string())
+    });
+    // The item is already there, so a failure here must not look like one that can be tried again.
+    if let Err(why) = audited.await {
+        tracing::warn!(%why, "could not audit a given item");
+    }
+    Ok(done)
+}
+
+async fn close(ctx: &Context, rest: &str) -> Result<String, String> {
+    // Not a number: 0 is no team, and the answer lists the empty ones.
+    let gid = rest.parse().unwrap_or(0);
+    let name = ctx
+        .ship
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .close_empty_team(gid)?;
+    let (db, team) = (ctx.db.clone(), name.clone());
+    let audited = blocking(move || {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        moderation::audit(&conn, ACTOR, "close-team", &gid.to_string(), &team)
+            .map_err(|e| e.to_string())
+    });
+    if let Err(why) = audited.await {
+        tracing::warn!(%why, "could not audit a closed team");
+    }
+    Ok(format!("{name} is closed"))
 }
 
 fn event(ctx: &Context, rest: &str) -> Result<String, String> {
@@ -554,6 +612,10 @@ mod tests {
                 .starts_with("error: no player or account")
         );
         assert!(run(&ctx, "warp bob").await.contains("not in a team"));
+        let give = run(&ctx, "give bob Meseta x5").await;
+        assert!(give.contains("not in a team"), "{give}");
+        assert!(run(&ctx, "give bob").await.contains("usage"));
+        assert!(run(&ctx, "close 1").await.contains("no team is empty"));
         assert!(run(&ctx, "msg bob hi").await.contains("not online"));
         assert!(run(&ctx, "event xmas 3").await.contains("lobby 3: xmas"));
         assert!(run(&ctx, "event party").await.starts_with("error: events:"));

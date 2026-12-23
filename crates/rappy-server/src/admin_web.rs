@@ -223,7 +223,10 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 .collect();
             json_response(
                 200,
-                &json!({ "commands": commands, "events": rappy_protocol::gc_lobby::EVENT_NAMES }),
+                &json!({
+                    "commands": commands,
+                    "events": rappy_protocol::gc_lobby::EVENT_NAMES,
+                }),
                 "",
             )
         }
@@ -308,6 +311,20 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
             }
         }
         (_, path) if path.starts_with("/api/motd") => motd_api(&req, site).await,
+        ("GET", "/api/items") => {
+            let (catalog, sets) = {
+                let ship = site.ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+                (ship.catalog.clone(), ship.item_sets.clone())
+            };
+            let answer = json!({
+                "items": catalog.entries,
+                "sets": *sets,
+                "specials": &crate::catalog::SPECIALS[..],
+                "colors": &crate::growth::MAG_COLORS[..],
+            });
+            json_response(200, &answer, "")
+        }
+        ("POST", "/api/items") => preview_item(&req, site),
         ("GET", path) if path.starts_with("/api/inventory/") => {
             let gc = path.trim_start_matches("/api/inventory/").parse::<u32>();
             let Ok(gc) = gc else {
@@ -355,6 +372,7 @@ async fn route(req: Request, ip: IpAddr, site: &Site) -> Vec<u8> {
                 .map(|r| {
                     json!({
                         "at": r.at,
+                        "guild_card": r.guild_card,
                         "player": r.player,
                         "team": r.team,
                         "place": r.place,
@@ -427,6 +445,34 @@ async fn blocking<T: Send + 'static>(
 /// The body as JSON, or the answer to give.
 fn body<T: serde::de::DeserializeOwned>(req: &Request) -> Result<T, Vec<u8>> {
     serde_json::from_slice(&req.body).map_err(|e| error(400, &format!("bad request: {e}")))
+}
+
+/// The picker's choices as an item: how it looks, its data for the `give` command, and why the player cannot use it.
+fn preview_item(req: &Request, site: &Site) -> Vec<u8> {
+    #[derive(Deserialize)]
+    struct Choice {
+        guild_card: u32,
+        item: crate::catalog::Spec,
+    }
+    let choice = match body::<Choice>(req) {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    let ship = site.ctx.ship.lock().unwrap_or_else(|e| e.into_inner());
+    let item = match ship.catalog.make(&choice.item) {
+        Ok(i) => i,
+        Err(why) => return error(400, &why),
+    };
+    let warnings = ship.tracked_character(choice.guild_card).map(|c| {
+        let class = crate::characters::CLASS_NAMES
+            .get(usize::from(c.class))
+            .copied()
+            .unwrap_or("this class");
+        ship.catalog.warnings(&item, c, class)
+    });
+    let view = crate::ship::admin_view::ItemView::new(&item, &ship.item_names);
+    let answer = json!({ "item": view, "warnings": warnings.unwrap_or_default() });
+    json_response(200, &answer, "")
 }
 
 /// The MOTD tab: messages, tips and the restart countdown.
@@ -793,6 +839,11 @@ mod tests {
             data_dir: dir.path().to_path_buf(),
         };
         let db = ctx.db.clone();
+        {
+            let (catalog, names) = crate::catalog::tests::catalog();
+            let mut ship = ctx.ship.lock().unwrap();
+            (ship.catalog, ship.item_names) = (Arc::new(catalog), Arc::new(names));
+        }
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         tokio::spawn(serve(l, ctx));
@@ -856,6 +907,22 @@ mod tests {
         assert!(
             commands.contains("warp <who> [floor]") && commands.contains("xmas"),
             "{commands}"
+        );
+        let (status, _, items) = request(addr, get("/api/items", &cookie)).await;
+        assert!(status == 200 && items.contains("Berserk"), "{items}");
+        let saber = r#"{"guild_card":7,"item":{"code":"000100","technique":null,"count":1,"grind":9,"special":5,
+            "attributes":[20,0,0,0,35]}}"#;
+        let (status, _, made) = request(addr, post("/api/items", saber, &cookie, origin)).await;
+        assert!(status == 200 && made.contains("+9 · Heart"), "{made}");
+        assert!(
+            made.contains(r#""hex":"000100090500011405230000"#),
+            "{made}"
+        );
+        let nothing = r#"{"guild_card":7,"item":{"code":"FFFFFF","count":1}}"#;
+        let made = request(addr, post("/api/items", nothing, &cookie, origin)).await;
+        assert!(
+            made.0 == 400 && made.2.contains("choose an item"),
+            "{made:?}"
         );
         let (_, _, inv) = request(addr, get("/api/inventory/7", &cookie)).await;
         assert!(

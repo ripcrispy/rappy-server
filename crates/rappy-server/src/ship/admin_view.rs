@@ -2,6 +2,7 @@
 //! running quest) and lobbies; warping a stuck player and messaging one.
 
 use super::{Room, Ship};
+use crate::catalog::{FLOOR_MAX, SPECIALS};
 use crate::characters;
 use crate::game_data::ItemNames;
 use crate::growth::{self, Character, Mag};
@@ -69,6 +70,8 @@ pub struct TeamView {
     /// Guild cards, leader first.
     pub players: Vec<u32>,
     pub quest: Option<QuestView>,
+    /// Milliseconds until an empty team closes; None while somebody is in it.
+    pub closes_in: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -277,6 +280,12 @@ fn item_detail(i: &Item) -> String {
             if i[4] & 0x80 != 0 {
                 parts.push("untekked".into());
             }
+            if let Some(name) = SPECIALS
+                .get(usize::from(i[4] & 0x3F))
+                .filter(|_| i[4] & 0x3F != 0)
+            {
+                parts.push((*name).into());
+            }
             // S-rank weapons keep their name where others have attributes.
             if !matches!(i[1], 0x70..=0x88 | 0xA5..=0xA9) {
                 for pair in [&i[6..8], &i[8..10], &i[10..12]] {
@@ -289,7 +298,17 @@ fn item_detail(i: &Item) -> String {
                 }
             }
         }
-        (1, 1) if i[5] > 0 => parts.push(format!("{} slots", i[5])),
+        (1, 1 | 2) => {
+            if i[5] > 0 {
+                parts.push(format!("{} slots", i[5]));
+            }
+            for (at, stat) in [(6, "DFP"), (8, "EVP")] {
+                let bonus = i16::from_le_bytes([i[at], i[at + 1]]);
+                if bonus != 0 {
+                    parts.push(format!("{bonus:+} {stat}"));
+                }
+            }
+        }
         (2, _) => parts.push(format!("level {}", i[2])),
         (3, 2) => parts.push(format!("level {}", u16::from(i[2]) + 1)),
         (4, _) => parts.push(crate::items::meseta(i).to_string()),
@@ -393,6 +412,7 @@ impl Ship {
                     floor_items: g.items.floor_items(),
                     enemies: g.map.as_ref().map(|m| m.progress()),
                     server_drops: self.makes_drops(g),
+                    closes_in: g.closes_in().map(|d| d.as_millis() as u64),
                     players: members.into_iter().map(|(_, gc)| gc).collect(),
                     quest: g.quest.quest.as_ref().map(|q| QuestView {
                         number: q.number,
@@ -451,6 +471,100 @@ impl Ship {
             "warped to {}",
             floor_name(g.settings.episode, u32::from(floor))
         ))
+    }
+
+    /// Put new items at the feet of a player in a team, as if dropped there (6x5D, newserv `$item`). Like any drop,
+    /// everyone in the team sees them and can take them. `set` is their name together.
+    pub fn give_items(
+        &mut self,
+        guild_card: u32,
+        items: &[Item],
+        set: Option<&str>,
+    ) -> Result<String, String> {
+        let not_in_team = "that player is not in a team";
+        let Some(Room::Game(id)) = self.find(guild_card) else {
+            return Err(not_in_team.into());
+        };
+        let o = self.online.get(&guild_card).ok_or(not_in_team)?;
+        let g = self.games.get_mut(&id).ok_or(not_in_team)?;
+        if g.loading.iter().chain(&g.quest.loading).any(|&l| l) || g.quest.someone_joining() {
+            return Err("someone in that team is still loading; try again in a moment".into());
+        }
+        let (Some(floor), Some((x, z))) = (o.floor, o.position) else {
+            return Err("they have not moved since they arrived; ask them to take a step".into());
+        };
+        let lying = g.items.on_floors().filter(|f| f.floor == floor).count();
+        if lying + items.len() > FLOOR_MAX {
+            return Err(format!(
+                "{lying} items already lie on that floor, and the game deletes the oldest beyond {FLOOR_MAX}; pick some up first"
+            ));
+        }
+        let (_, m) = g
+            .slots
+            .members()
+            .find(|(_, m)| m.guild_card == guild_card)
+            .ok_or(not_in_team)?;
+        let mut given = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            // A small spiral, so that a set does not lie in one pile.
+            let (sin, cos) = (i as f32 * 2.4).sin_cos();
+            let far = 4.0 * (i as f32).sqrt();
+            let (x, z) = (x + far * cos, z + far * sin);
+            let item = g.items.server_drop(floor, x, z, *item);
+            let mut p = vec![0x5D, 0x0A, 0, 0];
+            p.extend_from_slice(&floor.to_le_bytes()); // u16 floor, u16 room
+            p.extend_from_slice(&x.to_le_bytes());
+            p.extend_from_slice(&z.to_le_bytes());
+            p.extend_from_slice(&item);
+            p.extend_from_slice(&[0; 4]);
+            let packet = header::packet(0x60, 0, &p);
+            for (_, m) in g.slots.members() {
+                m.out.send(packet.clone());
+            }
+            given.push(item);
+        }
+        let describe = |item: &Item| {
+            let view = ItemView::new(item, &self.item_names);
+            match (crate::items::meseta(item), view.count) {
+                (0, None) => view.name,
+                (0, Some(n)) => format!("{} x{n}", view.name),
+                (n, _) => format!("{n} Meseta"),
+            }
+        };
+        let what = match (set, given.first()) {
+            (Some(name), _) => name.to_string(),
+            (None, Some(item)) => describe(item),
+            (None, None) => return Err("nothing to give".into()),
+        };
+        let player = crate::characters::display_name(gc_lobby::char_name(&m.char_data));
+        m.out.send(gc_game::text_message(
+            format!("\tEA gift for you:\n{what}").as_bytes(),
+        ));
+        self.item_moves.push(crate::item_moves::Row {
+            at: crate::clock::now(),
+            guild_card,
+            player: player.clone(),
+            team: crate::characters::display_name(&g.settings.name),
+            place: floor_name(g.settings.episode, floor),
+            what: "Given by admin".into(),
+            item: given.first().copied().filter(|_| set.is_none()),
+            note: set.unwrap_or_default().into(),
+        });
+        tracing::info!(guild_card, item = %what, "item given from the console");
+        Ok(format!("{what} is at {player}'s feet"))
+    }
+
+    /// The tracked character of a player in a team, for the item picker's warnings.
+    pub fn tracked_character(&self, guild_card: u32) -> Option<&Character> {
+        let Some(Room::Game(id)) = self.find(guild_card) else {
+            return None;
+        };
+        let g = &self.games[&id];
+        let (cid, _) = g
+            .slots
+            .members()
+            .find(|(_, m)| m.guild_card == guild_card)?;
+        g.items.character(cid)
     }
 
     /// The stats of a player in a team, and of the mag it wears.
@@ -527,6 +641,8 @@ mod tests {
         );
         assert_eq!(item(&[0, 1, 0, 0, 0x80]), "untekked");
         assert_eq!(item(&[1, 1, 3, 0, 0, 4]), "4 slots");
+        assert_eq!(item(&[1, 2, 3, 0, 0, 0, 5, 0, 12]), "+5 DFP · +12 EVP");
+        assert_eq!(item(&[0, 1, 0, 0, 5]), "Heart");
         assert_eq!(item(&[3, 2, 14, 0, 0]), "level 15");
         assert_eq!(item(&[3, 0, 0, 0, 0, 5]), "");
     }

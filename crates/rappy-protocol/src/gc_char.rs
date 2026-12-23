@@ -151,6 +151,15 @@ pub fn allowed_name_color(own: u32, moderator: bool) -> u32 {
     }
 }
 
+/// The fourth byte of these item slots counts the power, mind, evade, def and luck materials used, even with no item
+/// in them (newserv `PlayerInventory.hh`).
+const MATERIAL_SLOTS: std::ops::Range<usize> = 8..13;
+
+/// Power, mind, evade, def and luck materials used.
+pub fn materials(c: &CharData) -> [u8; 5] {
+    std::array::from_fn(|i| c[ITEMS_AT + (MATERIAL_SLOTS.start + i) * ITEM_LEN + 3])
+}
+
 /// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
 pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     let n = c[0];
@@ -160,9 +169,13 @@ pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     for slot in usize::from(n)..MAX_ITEMS {
         let at = ITEMS_AT + slot * ITEM_LEN;
         let extra = c[at + 2]; // holds technique `slot`'s levels above 14 even with no item; checked below
+        let materials = c[at + 3];
         c[at..at + ITEM_LEN].fill(0);
         if slot < TECH_COUNT {
             c[at + 2] = extra;
+        }
+        if MATERIAL_SLOTS.contains(&slot) {
+            c[at + 3] = materials;
         }
     }
 

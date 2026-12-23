@@ -127,12 +127,31 @@ const WEAPON_CLASSES: [&str; 19] = [
     "Card",
 ];
 
+/// Techniques by number (byte 4 of a technique disk; newserv `tech_id_to_name`).
+pub const TECHNIQUES: [&str; 19] = [
+    "Foie", "Gifoie", "Rafoie", "Barta", "Gibarta", "Rabarta", "Zonde", "Gizonde", "Razonde",
+    "Grants", "Deband", "Jellen", "Zalure", "Shifta", "Ryuker", "Resta", "Anti", "Reverser",
+    "Megid",
+];
+
 /// `"000100"` as three bytes.
-fn item_code(code: &str) -> Option<[u8; 3]> {
+pub(crate) fn item_code(code: &str) -> Option<[u8; 3]> {
     let [0, a, b, c] = u32::from_str_radix(code, 16).ok()?.to_be_bytes() else {
         return None;
     };
     (code.len() == 6).then_some([a, b, c])
+}
+
+/// 40 hex digits as an item.
+pub(crate) fn hex_item(text: &str) -> Option<crate::items::Item> {
+    if text.len() != 40 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut item = [0; 0x14];
+    for (i, b) in item.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(item)
 }
 
 /// A JSON object from `<content_dir>/tables/`; None if it has not been imported.
@@ -206,6 +225,21 @@ impl ItemNames {
         }
     }
 
+    /// Named items that can be made from their name alone, sorted by code. S-rank weapons cannot: they carry a name of
+    /// their own (newserv `is_s_rank_weapon`).
+    pub(crate) fn makeable(&self) -> Vec<([u8; 3], &str)> {
+        let mut out: Vec<_> = self
+            .names
+            .iter()
+            .filter(|(code, name)| {
+                !name.starts_with(['?', '<']) && !matches!(code, [0, 0x70..=0x88 | 0xA5..=0xA9, _])
+            })
+            .map(|(code, name)| (*code, name.as_str()))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// Every named item by type, each name once, for the public item list: (icon, type, names).
     pub fn by_kind(&self) -> Vec<(&'static str, &'static str, Vec<&str>)> {
         let mut out: Vec<(&str, &str, Vec<&str>)> = Vec::new();
@@ -238,9 +272,23 @@ impl ItemNames {
         if item[0] == 4 {
             return Some("Meseta");
         }
-        self.names
-            .get(&[item[0], item[1], item[2]])
-            .map(String::as_str)
+        let code = match *item {
+            // The third byte of these is their level.
+            [3, 2, _, _, technique, ..] => {
+                return TECHNIQUES.get(usize::from(technique)).copied();
+            }
+            [2, kind, ..] => [2, kind, 0],
+            [a, b, c, ..] => [a, b, c],
+        };
+        self.names.get(&code).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(names: &[([u8; 3], &str)]) -> Self {
+        Self {
+            names: names.iter().map(|&(c, n)| (c, n.into())).collect(),
+            ..Self::default()
+        }
     }
 }
 
@@ -262,6 +310,19 @@ mod tests {
         assert_eq!(kind(0, 0x33, 0), ("sword", "Weapon"), "unknown rare");
         assert_eq!(kind(1, 2, 0), ("shield", "Shield"));
         assert_eq!(kind(3, 2, 0).0, "disk");
+    }
+
+    #[test]
+    fn mags_and_disks_have_names_at_any_level() {
+        let names = ItemNames::for_tests(&[([2, 1, 0], "Varuna"), ([3, 2, 0], "<TECH-DISK>")]);
+        let name = |start: &[u8]| {
+            let mut i = [0; 0x14];
+            i[..start.len()].copy_from_slice(start);
+            names.name(&i).map(str::to_string)
+        };
+        assert_eq!(name(&[2, 1, 38]).as_deref(), Some("Varuna"));
+        assert_eq!(name(&[3, 2, 14, 0, 15]).as_deref(), Some("Resta"));
+        assert_eq!(name(&[3, 2, 14, 0, 19]), None);
     }
 
     #[test]

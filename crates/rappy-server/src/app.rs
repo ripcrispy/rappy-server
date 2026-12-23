@@ -15,6 +15,7 @@ const MODERATION_PERIOD: Duration = Duration::from_secs(5);
 /// How often the config file and quest index are checked for changes (`reload`).
 const RELOAD_CHECK_PERIOD: Duration = Duration::from_secs(10);
 /// How often the event schedule checks the date (a change applies within this time of UTC midnight).
+const EMPTY_TEAM_CHECK_PERIOD: Duration = Duration::from_secs(1);
 const EVENT_CHECK_PERIOD: Duration = Duration::from_secs(600);
 
 /// How often the server checks whether an automatic backup is due.
@@ -142,6 +143,10 @@ async fn serve(
         RELOAD_CHECK_PERIOD,
     ));
     tokio::spawn(events::run(ship.clone(), EVENT_CHECK_PERIOD));
+    tokio::spawn(crate::ship::open_teams::run(
+        ship.clone(),
+        EMPTY_TEAM_CHECK_PERIOD,
+    ));
     tokio::spawn(backup::automatic(
         config_path.to_path_buf(),
         data_dir.to_path_buf(),

@@ -82,13 +82,51 @@ impl Default for DropsConfig {
 const RATE_MAX: f64 = 1_000_000.0;
 
 /// `[items]`: item tracking (`items`).
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ItemsConfig {
     /// Drop item commands that do not add up (newserv disconnects for them); false = only log them.
     pub enforce: bool,
     /// Change the running game at login so its online saves keep every item (`keep_items`). Retail US Plus only.
     pub keep_unequipped: bool,
+    /// Sets of items to give from the admin console.
+    pub sets: Vec<ItemSet>,
+}
+
+/// `[[items.sets]]`: items given together, each as in the console's `give` command, e.g. "Monomate x10".
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemSet {
+    pub name: String,
+    pub items: Vec<String>,
+}
+
+impl Default for ItemsConfig {
+    fn default() -> Self {
+        // One full stack, the most a player can carry, of everything that heals or feeds a mag.
+        const SUPPLIES: [&str; 12] = [
+            "Monomate",
+            "Dimate",
+            "Trimate",
+            "Monofluid",
+            "Difluid",
+            "Trifluid",
+            "Sol Atomizer",
+            "Moon Atomizer",
+            "Star Atomizer",
+            "Antidote",
+            "Antiparalysis",
+            "Telepipe",
+        ];
+        Self {
+            enforce: false,
+            keep_unequipped: false,
+            sets: vec![ItemSet {
+                name: "Supply crate".into(),
+                items: SUPPLIES.iter().map(|i| format!("{i} x10")).collect(),
+            }],
+        }
+    }
 }
 
 /// `[admin]`: the web admin console (`admin_web`). It is plain HTTP with a password: by default it may only listen
@@ -306,6 +344,17 @@ impl Config {
                     "drops.{name} must be between 0 and {RATE_MAX}"
                 )));
             }
+        }
+        if let Some(set) = self
+            .items
+            .sets
+            .iter()
+            .find(|s| s.name.trim().is_empty() || s.items.is_empty())
+        {
+            return Err(ConfigError::Invalid(format!(
+                "items.sets: the set \"{}\" needs a name and items",
+                set.name
+            )));
         }
         if self.backups.keep == 0 {
             return Err(ConfigError::Invalid(
@@ -574,11 +623,12 @@ mod tests {
             .lines()
             .filter_map(|l| l.strip_prefix("    pub ")?.split_once(": "))
             .map(|(name, _)| if name == "forced" { "override" } else { name });
-        for name in fields.filter(|&f| f != "schedule") {
+        for name in fields {
             let known = |l: &str| {
                 l.starts_with(&format!("{name} = "))
                     || l == format!("[{name}]")
                     || l == format!("[[{name}]]")
+                    || l.ends_with(&format!(".{name}]]"))
             };
             assert!(all.lines().any(known), "{name} is not in the example");
         }

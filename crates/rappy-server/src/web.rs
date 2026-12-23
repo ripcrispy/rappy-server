@@ -1396,6 +1396,7 @@ mod tests {
                 enemies: None,
                 server_drops: false,
                 players: vec![42_000_001, 42_000_002],
+                closes_in: None,
                 quest: Some(QuestView {
                     number: 1,
                     name: "Magnitude of Metal".into(),

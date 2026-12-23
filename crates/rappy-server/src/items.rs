@@ -59,6 +59,50 @@ pub fn set_single(item: &mut Item) {
     }
 }
 
+/// A new item of this kind, as an ordinary drop has it: no grind, attributes or slots; a mag is newborn (newserv
+/// `ItemMagStats`). `count` is the stack size or the amount of Meseta.
+pub fn create(kind: [u8; 3], count: u32) -> Result<Item, String> {
+    let mut item = [0; 0x14];
+    item[..3].copy_from_slice(&kind);
+    match kind[0] {
+        MESETA => item[16..].copy_from_slice(&count.to_le_bytes()),
+        MAG => {
+            item[2] = 5; // level
+            item[4..6].copy_from_slice(&500u16.to_le_bytes()); // DEF, in hundredths
+            item[16..].copy_from_slice(&[14, 0, 0, 40]); // color, flags, IQ, synchro
+        }
+        _ if max_stack(&item) > 1 => item[5] = u8::try_from(count).unwrap_or(u8::MAX),
+        _ if count != 1 => return Err("give these one at a time".into()),
+        _ => {}
+    }
+    check_count(&item)?;
+    Ok(item)
+}
+
+/// Most of a kind in one stack.
+pub fn max_count(kind: [u8; 3]) -> u32 {
+    let mut item = [0; 0x14];
+    item[..3].copy_from_slice(&kind);
+    if kind[0] == MESETA {
+        MESETA_MAX
+    } else {
+        max_stack(&item).into()
+    }
+}
+
+/// The quantity in the item is one the game allows.
+pub fn check_count(item: &Item) -> Result<(), String> {
+    let (count, max) = match item[0] {
+        MESETA => (meseta(item), MESETA_MAX),
+        _ => (stack(item), u32::from(max_stack(item))),
+    };
+    if (1..=max).contains(&count) {
+        Ok(())
+    } else {
+        Err(format!("the number must be 1-{max}"))
+    }
+}
+
 /// Split a 0x60/0x62/0x6C/0x6D payload into its subcommands (size byte 0 = extended, u32 size at 4).
 pub fn subcommands(payload: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = payload;
@@ -329,6 +373,18 @@ impl Tracker {
         }
         if let Some(c) = self.characters.get_mut(usize::from(client)) {
             *c = None;
+        }
+    }
+
+    /// Someone enters after everyone had left: item IDs start over, those on the floors with the server's (newserv
+    /// `Lobby::add_client`).
+    pub fn reopened(&mut self) {
+        let fresh = Self::default();
+        (self.next_id, self.next_server_id) = (fresh.next_id, fresh.next_server_id);
+        let mut left: Vec<FloorItem> = self.floor.drain().map(|(_, f)| f).collect();
+        left.sort_by_key(|f| item_id(&f.item));
+        for f in left {
+            self.server_drop(f.floor, f.x, f.z, f.item);
         }
     }
 
@@ -963,6 +1019,20 @@ mod tests {
             SERVER_IDS + 1
         );
         assert!(t.apply(0, true, &sub(0x2A, 6, 0, &[(8, &[9])])).is_err());
+    }
+
+    #[test]
+    fn created_items() {
+        assert_eq!(create([0, 1, 0], 1).unwrap()[..4], [0, 1, 0, 0]);
+        assert!(create([0, 1, 0], 2).is_err(), "weapons do not stack");
+        assert_eq!(create([3, 0, 0], 10).unwrap()[5], 10);
+        assert!(create([3, 0, 0], 11).is_err() && create([3, 0, 0], 0).is_err());
+        assert!(create([3, 0, 0], 256 + 5).is_err());
+        assert_eq!(meseta(&create([4, 0, 0], 500).unwrap()), 500);
+        assert!(create([4, 0, 0], MESETA_MAX + 1).is_err());
+        let mag = crate::growth::Mag::new(&create([2, 0, 0], 1).unwrap());
+        assert_eq!((mag.stats, mag.synchro, mag.iq), ([500, 0, 0, 0], 40, 0));
+        assert_eq!(mag.level(), 5);
     }
 
     #[test]

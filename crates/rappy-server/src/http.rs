@@ -143,6 +143,7 @@ pub fn font(path: &str) -> Option<Vec<u8>> {
 pub fn response(status: u16, content_type: &str, extra: &str, body: &[u8]) -> Vec<u8> {
     let cache = match content_type {
         "font/woff2" => "public, max-age=604800",
+        "image/png" => "public, max-age=86400", // the icon
         _ => "no-store",
     };
     let mut out = format!(
@@ -167,6 +168,14 @@ pub fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_fonts_and_pictures_are_cached() {
+        let head = |kind| String::from_utf8(response(200, kind, "", b"")).unwrap();
+        assert!(head("image/png").contains("max-age=86400"));
+        assert!(head("text/html; charset=utf-8").contains("no-store"));
+        assert!(head("application/json").contains("no-store"));
+    }
 
     #[test]
     fn request_heads() {

@@ -5,6 +5,7 @@
 //! addresses, limits, the data dir and the server name apply at the next restart. A change that does not load is
 //! logged and the running settings stay. Quests already running keep their files, as in newserv.
 
+use crate::catalog::Catalog;
 use crate::config::Config;
 use crate::game_data::ItemNames;
 use crate::growth::Growth;
@@ -22,6 +23,7 @@ use std::time::{Duration, SystemTime};
 pub struct Content {
     pub quests: QuestIndex,
     pub names: ItemNames,
+    pub catalog: Catalog,
     pub growth: Option<Growth>,
     pub maps: Option<MapFiles>,
     pub drops: Option<DropTables>,
@@ -29,9 +31,11 @@ pub struct Content {
 
 impl Content {
     pub fn load(content_dir: &Path) -> Result<Self, String> {
+        let names = ItemNames::load(content_dir).map_err(|e| format!("item names: {e}"))?;
         Ok(Self {
+            catalog: Catalog::load(content_dir, &names).map_err(|e| format!("items: {e}"))?,
+            names,
             quests: QuestIndex::load(content_dir).map_err(|e| format!("quests: {e}"))?,
-            names: ItemNames::load(content_dir).map_err(|e| format!("item names: {e}"))?,
             growth: Growth::load(content_dir).map_err(|e| format!("level and mag tables: {e}"))?,
             maps: MapFiles::load(content_dir).map_err(|e| format!("maps: {e}"))?,
             drops: DropTables::load(content_dir).map_err(|e| format!("drop tables: {e}"))?,
@@ -50,6 +54,8 @@ pub fn apply(ship: &mut Ship, cfg: &Config, content: Content) {
     ship.reload_problem = None;
     ship.quests = Arc::new(content.quests);
     ship.item_names = Arc::new(content.names);
+    ship.catalog = Arc::new(content.catalog);
+    ship.item_sets = Arc::new(cfg.items.sets.clone());
     ship.growth = content.growth.map(Arc::new);
     if cfg.drops.server && (content.maps.is_none() || content.drops.is_none()) {
         tracing::warn!(
@@ -77,6 +83,16 @@ fn problems(cfg: &Config, content: &Content) -> Vec<String> {
             out.push("[drops] server = true does nothing until the game data is imported.".into());
         }
     }
+    if !content.catalog.entries.is_empty() {
+        for set in &cfg.items.sets {
+            if let Err(why) = content.catalog.parse_set(&content.names, set) {
+                out.push(format!(
+                    "The item set \"{}\" cannot be given: {why}.",
+                    set.name
+                ));
+            }
+        }
+    }
     let unread = content
         .quests
         .iter()
@@ -95,6 +111,13 @@ pub fn load(config_path: &Path) -> Result<(Config, Content), String> {
     let cfg = Config::load(config_path).map_err(|e| e.to_string())?;
     let content = Content::load(&cfg.content_dir(config_path))?;
     Ok((cfg, content))
+}
+
+/// `load` off the async runtime: it reads and unpacks every quest.
+pub async fn load_blocking(config_path: PathBuf) -> Result<(Config, Content), String> {
+    tokio::task::spawn_blocking(move || load(&config_path))
+        .await
+        .unwrap_or_else(|e| Err(format!("failed: {e}")))
 }
 
 /// Modification times of the config file and the quest index (None = missing).
@@ -121,7 +144,7 @@ pub async fn watch(config_path: PathBuf, ship: ShipHandle, period: Duration) {
         }
         // A failed load is not retried until the files change again.
         seen = now;
-        match load(&config_path) {
+        match load_blocking(config_path.clone()).await {
             Ok((cfg, content)) => {
                 let count = content.quests.len();
                 apply(

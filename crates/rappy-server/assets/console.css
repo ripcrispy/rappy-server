@@ -160,6 +160,8 @@ body:has(> #app) { display: flex; flex-direction: column; }
 .card > p { margin: .5rem 0 0; }
 .cards ul, .cards ol { margin: .5rem 0 0; padding-left: 1.25rem; }
 .cards .actions { margin-top: 1rem; }
+.empty-team { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1rem; }
+.closes { font-variant-numeric: tabular-nums; }
 .split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 1.25rem; align-items: start; }
 /* Rows of panels that are as tall as each other. */
 .split.level { align-items: stretch; }
@@ -357,6 +359,30 @@ pre.code { font: .9375rem/1.6 var(--mono); color: var(--green); margin: 0; overf
 
 dialog { width: min(28rem, calc(100vw - 2rem)); color: var(--fg); background: var(--bg); border: 1px solid var(--control);
   border-radius: 12px; padding: 1.5rem; box-shadow: 0 24px 64px rgb(0 0 0 / .5); }
+#picker { width: min(38rem, calc(100vw - 2rem)); }
+#picker[open], #picker-find, #picker-item { display: grid; gap: 1rem; }
+#picker-find[hidden], #picker-item[hidden] { display: none; }
+#picker .toolbar { margin: 0; }
+#picker .toolbar input[type="search"] { flex: 1 1 100%; max-width: none; }
+.picks { list-style: none; margin: 0; padding: 0; height: min(24rem, 45vh); overflow-y: auto; border: 1px solid var(--line);
+  border-radius: .5rem; }
+.picks button { width: 100%; justify-content: flex-start; border: 0; border-radius: 0; background: transparent; color: var(--fg);
+  text-align: left; font-weight: 400; padding: .5rem .75rem; }
+.picks button:hover, .picks button:focus-visible { background: var(--line); }
+.picks button, .chosen { display: flex; align-items: center; gap: .75rem; }
+.picks .icon, .chosen .icon { width: 2rem; height: 2rem; }
+.picks .text, .chosen .text { display: grid; min-width: 0; }
+.picks .name, .chosen .name { font-weight: 600; }
+.picks .gc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.icon.set { color: var(--green); }
+.badge.rare { color: var(--yellow); }
+.choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: .75rem; }
+.choices:empty { display: none; }
+.choices label, .choices span { white-space: nowrap; }
+.choices input, .choices select { width: 100%; }
+#picker-error::first-letter, #picker-warnings li::first-letter { text-transform: uppercase; }
+#picker-warnings { list-style: none; margin: 0; padding: 0; }
+#picker-more:empty { display: none; }
 dialog::backdrop { background: rgb(20 21 28 / .7); }
 dialog h2, #app dialog h2 { margin: 0; }
 #key-dialog h2 { margin-bottom: .5rem; }

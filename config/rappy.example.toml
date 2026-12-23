@@ -152,6 +152,16 @@ filter = "info"
 # It also switches off the game's guard against copying items, so use it with players you trust. Default false.
 #keep_unequipped = false
 
+# Sets of items to give a player from the console's Items page: one [[items.sets]] block for each. An item is written as
+# in the console's give command: a name, and how many for stackable tools and Meseta. Players carry at most 10 of a tool.
+# Default: the Supply crate below. Adding a set of your own replaces it, so keep this one too if you want both.
+#[[items.sets]]
+#name = "Supply crate"
+#items = ["Monomate x10", "Dimate x10", "Trimate x10", "Monofluid x10", "Difluid x10", "Trifluid x10", "Sol Atomizer x10", "Moon Atomizer x10", "Star Atomizer x10", "Antidote x10", "Antiparalysis x10", "Telepipe x10"]
+#[[items.sets]]
+#name = "Starter kit"
+#items = ["Saber", "Handgun", "Frame", "Monomate x5", "Meseta x500"]
+
 
 # ---------------------------------------------------------------------------------------------------------------------
 # [events]  holiday decorations in the lobbies. Some quests only show during their event.

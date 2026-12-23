@@ -139,6 +139,7 @@ async function showApp() {
   poll = setInterval(refresh, 3000);
   openLog();
   api("/api/commands").then((r) => { commands = r.commands; events = [...new Set(r.events)]; }).catch(() => {});
+  loadCatalog().catch(() => {});
 }
 
 $("#login-form").addEventListener("submit", async (e) => {
@@ -198,6 +199,17 @@ $("[role=tablist]").addEventListener("keydown", (e) => {
 
 // --- players and teams ---------------------------------------------------------------------------------------------
 
+/** When each empty team closes (team id → milliseconds since 1970). */
+const closing = new Map();
+
+function tickClosing() {
+  for (const node of document.querySelectorAll(".closes")) {
+    const left = Math.ceil(((closing.get(node.dataset.team) ?? 0) - Date.now()) / 1000);
+    node.textContent = left > 0 ? `closes in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "closing…";
+  }
+}
+setInterval(tickClosing, 1000);
+
 async function refresh() {
   try {
     state = await api("/api/state");
@@ -240,7 +252,9 @@ async function refresh() {
   }));
   $("#no-players").hidden = players.length > 0;
 
-  if (changed("teams", [state.teams, players.map((p) => [p.guild_card, p.name, p.floor])])) $("#teams").replaceChildren(...state.teams.map((t) => {
+  closing.clear();
+  for (const t of state.teams) if (t.closes_in != null) closing.set(String(t.id), Date.now() + t.closes_in);
+  if (changed("teams", [state.teams.map((t) => ({ ...t, closes_in: 0 })), players.map((p) => [p.guild_card, p.name, p.floor])])) $("#teams").replaceChildren(...state.teams.map((t) => {
     const quest = t.quest
       ? el("p", {}, "Quest: ", guide(t.quest.name, t.quest.wiki), ` (#${t.quest.number}, ${t.quest.category})`,
           el("span", { class: `badge ${t.quest.loading ? "loading" : "running"}` }, t.quest.loading ? "loading" : "running"))
@@ -258,9 +272,12 @@ async function refresh() {
         t.server_drops ? "drops made by the server" : "",
       ].filter(Boolean).join(" · ")),
       quest,
-      el("ul", {}, ...members));
+      members.length ? el("ul", {}, ...members) : el("div", { class: "empty-team" },
+        el("span", { class: "muted" }, "Empty · ", el("span", { class: "closes", role: "timer", "data-team": t.id })),
+        button("Close team", () => confirmRun(`Close ${t.name}?`, t.floor_items ? `${plural(t.floor_items, "item")} on its floors will be lost.` : "Nothing is lying on its floors.", "Close team", `close ${t.id}`), "danger")));
   }));
   $("#no-teams").hidden = state.teams.length > 0;
+  tickClosing();
 
   if (!$("#tab-dashboard").hidden) renderDashboard();
   if (!$("#tab-items").hidden) renderItems();
@@ -775,14 +792,196 @@ async function renderMoves() {
   $("#moves-note").hidden = r.moves.length > 0;
   $(".moves").hidden = r.moves.length === 0;
   $("#moves-older").hidden = !r.more;
-  if (changed("moves", r.moves)) $("#moves").replaceChildren(...r.moves.map((m) => el("tr", {},
-    el("td", {}, new Date(m.at * 1000).toLocaleString()),
+  // A lost item can be given again, exactly as it was, while its owner is in a team.
+  const inTeam = new Set(state.players.filter((p) => p.team != null).map((p) => p.guild_card));
+  const again = (m) => button("Give", () => confirmRun(`Give ${m.item.name} to ${m.player}?`,
+    AT_FEET, "Give", `give ${m.guild_card} ${m.item.hex}`));
+  if (changed("moves", [r.moves, [...inTeam]])) $("#moves").replaceChildren(...r.moves.map((m) => el("tr", {},
+    el("td", {}, new Date(m.at * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" })),
     el("td", {}, m.player),
     el("td", {}, m.what),
     moveItem(m),
-    el("td", {}, m.place),
-    el("td", {}, m.team))));
+    el("td", {}, m.place, el("div", { class: "gc" }, m.team)),
+    el("td", {}, m.item && inTeam.has(m.guild_card) ? again(m) : ""))));
 }
+
+const AT_FEET = "Dropped at their feet. Anyone can take it.";
+
+// --- item picker ---------------------------------------------------------------------------------------------------
+
+let catalog = { items: [], sets: [], specials: [], colors: [] };
+let picking = null; // { player, entry, give } while the picker is open
+const PICKS_SHOWN = 60;
+const ATTRIBUTES = ["Native", "A.Beast", "Machine", "Dark", "Hit"];
+
+async function loadCatalog() {
+  catalog = await api("/api/items");
+}
+
+/** Everything that can be given; sets first, so the picker opens with them on top. */
+const picks = () => [
+  ...catalog.sets.map((s) => ({ name: s.name, icon: "set", kind: "Item set", info: s.items.join(", "), set: true })),
+  ...catalog.items,
+];
+
+/** Names that start with the text come before names that only contain it. */
+function findPicks() {
+  const text = $("#picker-search").value.trim().toLowerCase();
+  const icons = $("#picker-kind").value.split(" ");
+  const rare = $("#picker-rare").checked;
+  const found = picks().filter((i) => i.name.toLowerCase().includes(text)
+    && (!icons[0] || icons.includes(i.icon)) && (!rare || i.rare));
+  const later = (i) => (i.name.toLowerCase().startsWith(text) ? 0 : 1);
+  return found.sort((a, b) => later(a) - later(b));
+}
+
+function pickRow(i) {
+  return [icon(i.icon), el("span", { class: "text" },
+    el("span", { class: "name" }, i.name, i.rare ? el("span", { class: "badge rare" }, "rare") : ""),
+    el("span", { class: "gc", title: i.info }, i.set ? i.info : [i.kind, i.info].filter(Boolean).join(" · ")))];
+}
+
+function showPicks() {
+  const found = findPicks();
+  $("#picker-list").replaceChildren(...found.slice(0, PICKS_SHOWN).map((i) => el("li", {},
+    el("button", { type: "button", onclick: () => choosePick(i) }, ...pickRow(i)))));
+  $("#picker-list").scrollTop = 0;
+  const more = found.length - PICKS_SHOWN;
+  $("#picker-more").textContent = more > 0 ? `${more.toLocaleString()} more. Type to narrow it down.`
+    : found.length ? "" : catalog.items.length ? "Nothing matches." : "Import the game data to give items by name.";
+}
+
+function showPickerStep(item) {
+  $("#picker-find").hidden = item;
+  $("#picker-item").hidden = !item;
+  $("#picker-back").hidden = !item;
+  $("#picker-give").hidden = !item;
+}
+
+const numberField = (name, label, max, value = 0, min = 0) =>
+  ({ name, label: `${label} (${min}–${max.toLocaleString()})`, type: "number", min, max, value });
+
+/** The choices that fit an item. */
+function pickFields(i) {
+  if (i.set) return [];
+  const choose = (name, label, options, value) => ({ name, label, options, value });
+  switch (i.icon) {
+    case "sword": case "gun": case "cane": return [
+      ...(i.grind ? [numberField("grind", "Grind", i.grind)] : []),
+      ...(i.special ? [choose("special", "Special", catalog.specials, 0)] : []),
+      ...ATTRIBUTES.map((a, n) => ({ ...numberField(`attributes.${n}`, "", 100), label: `${a} %` })),
+    ];
+    case "armor": case "shield": return [
+      ...(i.slots ? [numberField("slots", "Slots", i.slots)] : []),
+      ...(i.dfp ? [numberField("dfp", "Bonus DFP", i.dfp)] : []),
+      ...(i.evp ? [numberField("evp", "Bonus EVP", i.evp)] : []),
+    ];
+    case "mag": return [
+      ...["DEF", "POW", "DEX", "MIND"].map((a, n) => numberField(`mag.${n}`, a, 200, n ? 0 : 5)),
+      numberField("synchro", "Synchro", 120, 40),
+      numberField("iq", "IQ", 200),
+      choose("color", "Color", catalog.colors, 14),
+    ];
+    case "disk": return [numberField("level", "Level", i.levels, 1, 1)];
+    default: return i.count > 1 ? [numberField("count", "How many", i.count, 1, 1)] : [];
+  }
+}
+
+function choosePick(i) {
+  picking.entry = i;
+  const items = i.set ? i.info.split(", ") : [];
+  $("#picker-chosen").replaceChildren(...pickRow(i.set ? { ...i, info: `${items.length} items` } : i));
+  $("#picker-fields").replaceChildren(...pickFields(i).map(({ name, label, options, value, ...attrs }) => {
+    const id = `pick-${name.replace(".", "-")}`;
+    const input = options
+      ? el("select", { id, name }, ...options.map((o, n) => el("option", { value: n, ...(n === value ? { selected: "" } : {}) }, o)))
+      : el("input", { id, name, value, ...attrs });
+    return el("div", { class: "field" }, el("label", { for: id }, label), input);
+  }), ...items.map((item) => el("span", {}, item)));
+  showPickerStep(true);
+  ($("#picker-fields input, #picker-fields select") || $("#picker-give")).focus();
+  previewPick();
+}
+
+/** The choices as the server wants them. */
+function pickSpec(i) {
+  const spec = { code: i.code, technique: i.technique, count: 1 };
+  if (i.icon === "mag") spec.mag = [0, 0, 0, 0];
+  if (["sword", "gun", "cane"].includes(i.icon)) spec.attributes = [0, 0, 0, 0, 0];
+  for (const f of document.querySelectorAll("#picker-fields [name]")) {
+    const [name, n] = f.name.split(".");
+    const value = Number(f.value);
+    if (n) spec[name][n] = value;
+    else spec[name] = value;
+  }
+  return spec;
+}
+
+/** Ask the server what the choices make: it knows the limits, and what this player can use. */
+async function previewPick() {
+  const now = picking;
+  const i = now.entry;
+  now.give = null;
+  const show = (error = "", warnings = []) => {
+    $("#picker-error").textContent = error;
+    $("#picker-error").hidden = !error;
+    $("#picker-warnings").replaceChildren(...warnings.map((w) => el("li", {}, w)));
+    $("#picker-warnings").hidden = !warnings.length;
+    $("#picker-give").disabled = !now.give;
+  };
+  if (i.set) {
+    now.give = i.name;
+    return show();
+  }
+  const wrong = [...document.querySelectorAll("#picker-fields input")].find((f) => f.value === "" || !f.checkValidity());
+  if (wrong) return show(`${wrong.labels[0].textContent}: check the number`);
+  const ask = now.asked = (now.asked || 0) + 1;
+  $("#picker-give").disabled = true;
+  try {
+    const r = await api("/api/items", { guild_card: now.player.guild_card, item: pickSpec(i) });
+    if (picking !== now || now.asked !== ask || now.entry !== i) return;
+    now.give = r.item.hex;
+    const detail = [r.item.detail, r.item.count ? `×${r.item.count}` : ""].filter(Boolean).join(" · ");
+    $("#picker-chosen .gc").textContent = [i.kind, detail].filter(Boolean).join(" · ");
+    show("", r.warnings);
+  } catch (err) {
+    if (picking === now && now.asked === ask) show(err.message);
+  }
+}
+
+$("#item-give").addEventListener("click", async () => {
+  const player = state.players.find((x) => x.guild_card === itemPlayer);
+  if (!player) return;
+  picking = { player };
+  $("#picker-title").textContent = `Give ${player.name} an item`;
+  $("#picker-search").value = "";
+  $("#picker-kind").value = "";
+  $("#picker-rare").checked = false;
+  showPickerStep(false);
+  showPicks();
+  $("#picker").showModal();
+  $("#picker-search").focus();
+  // The sets and the game data can change while the console is open.
+  await loadCatalog().catch(() => {});
+  if (picking && !picking.entry) showPicks();
+});
+for (const id of ["search", "kind", "rare"]) $(`#picker-${id}`).addEventListener("input", showPicks);
+$("#picker-search").addEventListener("keydown", (e) => {
+  const first = $("#picker-list button");
+  if (e.key === "Enter" && first) { e.preventDefault(); first.click(); }
+});
+$("#picker-fields").addEventListener("input", previewPick);
+$("#picker-fields").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !$("#picker-give").disabled) { e.preventDefault(); $("#picker-give").click(); }
+});
+$("#picker-back").addEventListener("click", () => { picking.entry = null; showPickerStep(false); $("#picker-search").focus(); });
+$("#picker-cancel").addEventListener("click", () => $("#picker").close());
+$("#picker").addEventListener("close", () => { picking = null; });
+$("#picker-give").addEventListener("click", () => {
+  const { player, give } = picking;
+  $("#picker").close();
+  if (give) run(`give ${player.guild_card} ${give}`);
+});
 
 $("#moves-player").addEventListener("change", (e) => {
   movesPlayer = e.target.value ? Number(e.target.value) : null;
@@ -1017,6 +1216,12 @@ function suggestFor(value) {
   }
   const def = commands.find((c) => tokens(c.usage)[0] === words[0]);
   if (!def) return [];
+  // The last argument of `give` is a name with spaces, so it is matched as a whole.
+  if (words[0] === "give" && words.length > 2) {
+    const text = words.slice(2).join(" ").toLowerCase();
+    const names = new Map(picks().filter((i) => i.name.toLowerCase().startsWith(text)).reverse().map((i) => [i.name, i]));
+    return [...names.values()].reverse().map((i) => ({ complete: `give ${words[1]} ${i.name}`, label: i.name, about: i.kind }));
+  }
   const param = tokens(def.usage)[words.length - 1];
   if (!param) return [];
   const before = words.slice(0, -1).join(" ") + " ";

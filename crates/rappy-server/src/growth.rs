@@ -48,6 +48,17 @@ fn is_android(class: u8) -> bool {
     matches!(class, 2 | 4 | 5 | 9)
 }
 
+/// What a class is, as the equip flags of items have it (newserv `Weapon::usability_flags`): hunter 1, ranger 2, force
+/// 4, human 8, android 0x10, newman 0x20, male 0x40, female 0x80.
+pub fn class_flags(class: u8) -> u16 {
+    let race = match class {
+        1 | 7 | 8 => 0x20,
+        _ if is_android(class) => 0x10,
+        _ => 8,
+    };
+    1 << group(class) | race | if is_male(class) { 0x40 } else { 0x80 }
+}
+
 /// A player's character as it is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Character {
@@ -59,6 +70,8 @@ pub struct Character {
     pub stats: [u16; 7],
     hp_points: u16,
     tp_points: u16,
+    /// Power, mind, evade, def and luck materials used.
+    materials: [u8; 5],
     /// Item ID of the mag it wears.
     pub mag: Option<u32>,
 }
@@ -75,6 +88,7 @@ impl Character {
             }),
             hp_points: c[1].into(),
             tp_points: c[2].into(),
+            materials: rappy_protocol::gc_char::materials(c),
             mag: None,
         }
     }
@@ -95,8 +109,31 @@ impl Character {
         self.maximum(factor, MST, self.tp_points)
     }
 
+    /// Materials used so far, by name.
+    pub fn materials(&self) -> [(&'static str, u16); 7] {
+        let [power, mind, evade, def, luck] = self.materials.map(u16::from);
+        [
+            ("HP", self.hp_points / 2),
+            ("TP", self.tp_points / 2),
+            ("Power", power),
+            ("Mind", mind),
+            ("Evade", evade),
+            ("Def", def),
+            ("Luck", luck),
+        ]
+    }
+
     /// Used a material: two points each.
     pub fn use_material(&mut self, item: &Item) {
+        let counted = match item[..3] {
+            [3, 0x0B, n @ 0..=2] => Some(n),
+            [3, 0x0B, n @ 5..=6] => Some(n - 2),
+            _ => None, // HP and TP are counted by their points
+        };
+        if let Some(n) = counted {
+            let used = &mut self.materials[usize::from(n)];
+            *used = used.saturating_add(1);
+        }
         let stat = match item[..3] {
             [3, 0x0B, 0] => &mut self.stats[ATP],
             [3, 0x0B, 1] => &mut self.stats[MST],
@@ -496,6 +533,7 @@ pub(crate) mod tests {
             stats: [35, 29, 45, 20, 16, 30, 10],
             hp_points: 0,
             tp_points: 0,
+            materials: [0; 5],
             mag: None,
         }
     }
@@ -525,6 +563,12 @@ pub(crate) mod tests {
         (power[0], power[1]) = (3, 0x0B);
         c.use_material(&power);
         assert_eq!(c.stats[ATP], 50);
+        for kind in [6, 6, 3] {
+            power[2] = kind;
+            c.use_material(&power);
+        }
+        let used = c.materials().map(|(_, n)| n);
+        assert_eq!(used, [1, 0, 1, 0, 0, 0, 2], "HP, power and two luck");
     }
 
     /// Bytes of a real level 6 mag: DEF 5.20, POW 1.24.

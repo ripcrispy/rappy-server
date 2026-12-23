@@ -236,6 +236,10 @@ async fn accept_loop(
         let Some(slot) = IpSlot::admit(&table, ip, limits, Instant::now()) else {
             continue;
         };
+        // Send each packet at once. By default a small one waits until the game has confirmed the one before it.
+        if let Err(e) = sock.set_nodelay(true) {
+            debug!(%peer, error = %e, "could not turn off packet delay");
+        }
         let (db, ship) = (db.clone(), ship.clone());
         tokio::spawn(async move {
             let _permit = permit;
@@ -403,6 +407,8 @@ async fn handle(
         s.lock().set_moderator(guild_card, st.moderator);
     }
     let mut told_muted = false;
+    // When `$ping` was typed, until the game answers.
+    let mut ping_asked: Option<Instant> = None;
     // Which pre-lobby menu a closed message box (0xD6) returns to.
     let mut in_info_menu = false;
     // The download quest being sent from the main menu, for its 0xA7 acknowledgements.
@@ -453,6 +459,13 @@ async fn handle(
             }
         };
         heard.store(true, Ordering::Relaxed);
+        if h.command == gc::CMD_PING
+            && let Some(asked) = ping_asked.take()
+        {
+            let ms = asked.elapsed().as_millis();
+            let text = format!("\tEPing: \tC6{ms} ms\tC7");
+            out.send(gc_game::text_message(text.as_bytes()));
+        }
         let in_lobby = matches!(s.place, Some((Room::Lobby(_), _)));
         let in_game = matches!(s.place, Some((Room::Game(_), _)));
         match h.command {
@@ -489,7 +502,7 @@ async fn handle(
             gc::CMD_SERVER_TIME_ACCEPTED if in_game => {
                 s.lock().send_joined_quest(s.place.expect("in game"));
             }
-            gc::CMD_PING if in_game => s.lock().sync_joined_quest(s.place.expect("in game")),
+            gc::CMD_PING if in_game => s.lock().sync_joiner(s.place.expect("in game")),
             gc::CMD_PING | gc::CMD_SERVER_TIME_ACCEPTED => {}
             gc::CMD_SAVE_INFO if !s.save_enabled => {
                 s.save_enabled = true;
@@ -551,6 +564,16 @@ async fn handle(
                         match chat_commands::classify(message) {
                             chat_commands::Line::Command { name, args } => {
                                 debug!(%peer, guild_card, command = %String::from_utf8_lossy(name), "chat command");
+                                if name == b"exit" && matches!(place.0, Room::Lobby(_)) {
+                                    s.place = None;
+                                    s.lock().exit_to_menu(place, &out);
+                                    continue;
+                                }
+                                if name == b"ping" {
+                                    ping_asked = Some(Instant::now());
+                                    out.send(gc::header_only(gc::CMD_PING, 0).to_vec());
+                                    continue;
+                                }
                                 let reply = if mod_commands::is_mod_command(name) {
                                     mod_commands::run(db, ship, guild_card, place, name, args).await
                                 } else {
@@ -692,10 +715,7 @@ async fn handle(
             // and only tells them they left; here they leave for real, as the main menu exists only outside a room.
             gc_game::CMD_SHIP_SELECT | gc_game::CMD_BLOCK_SELECT if in_lobby => {
                 let place = s.place.take().expect("in lobby");
-                let mut ship = s.lock();
-                ship.leave(place);
-                out.send(gc_lobby::remove_player(place.1, 0)); // newserv send_self_leave_notification
-                out.send(ship.main_menu());
+                s.lock().exit_to_menu(place, &out);
             }
             // The same from the menus (after a download quest the client asks for the ship list again; newserv
             // answers 0xA0 in any state with the main menu).
@@ -888,7 +908,7 @@ async fn handle(
                             info!(%peer, guild_card, place = ?new, "joined game");
                             s.place = Some(new);
                         }
-                        Err(e) => out.send(gc_game::message_box(e.message())),
+                        Err(e) => out.send(gc_game::message_box(&e.message())),
                     }
                 }
             }
@@ -943,6 +963,9 @@ async fn handle(
                             }
                             if let Some(floor) = gc_subcmd::reported_floor(&payload) {
                                 ship.set_floor(guild_card, floor);
+                            }
+                            if let Some(at) = gc_subcmd::reported_position(&payload) {
+                                ship.set_position(guild_card, at);
                             }
                             // A joiner made itself visible: now it takes arrow colours (newserv sends them here).
                             if !private && gc_lobby::SUB_SET_VISIBLE.contains(&payload[0]) {
@@ -1278,8 +1301,6 @@ impl Drop for Session {
     }
 }
 
-/// Read one packet. `allowed` (if not empty) lists the only acceptable (command, size) pairs; anything else is
-/// rejected before its body is read. `flags` is not checked: clients may set it (e.g. 0x9E "UDP disabled").
 /// Send 0x1D whenever a whole `every` passed without a packet from the client (newserv
 /// `reschedule_ping_and_timeout_timers`); the client's 0x1D answer keeps `IDLE_TIMEOUT` from firing.
 async fn ping_when_quiet(out: Outbox, heard: Arc<AtomicBool>, every: Duration) {
@@ -1302,6 +1323,8 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Read one packet. `allowed` (if not empty) lists the only acceptable (command, size) pairs; anything else is
+/// rejected before its body is read. `flags` is not checked: clients may set it (e.g. 0x9E "UDP disabled").
 async fn read_packet<R: AsyncRead + Unpin>(
     rd: &mut R,
     recv: &mut V3Cipher,

@@ -4,10 +4,17 @@ The release workflow puts a version's section at the top of its release notes. K
 
 ## Unreleased
 
+- New chat commands: `$exit` leaves a quest, or a lobby for the main menu. `$matcount` shows the materials you have used. `$ping` shows the delay to the server. `$minlevel` and `$maxlevel` set who can join your team.
+- Teams stay open for 30 minutes after everyone has left, with their enemies, doors and floor items; `$persist` turns that off for a team. The admin console counts down the time left and has a button to close an empty team. `$swa` lets one switch open doors made for several players. Neither applies during quests.
+- Give a player an item from the admin console: search by name or kind, set grind, special, attributes, slots, mag stats or disk level, and see a warning if they can't equip it.
+- Give a set of items at once. The Supply crate (10 of each healing and mag-feeding item) is built in; add your own with `[[items.sets]]`.
+- Replace a lost item exactly as it was from the item history.
+- Items show their special and bonus DFP and EVP in the console, and mags and technique disks their own names.
 - New setting `[items] keep_unequipped`: a crash or closing the game early no longer loses unequipped items and Meseta (US Plus disc, off by default).
 - The admin console's Items page has an item history: what each player picked up, dropped, sold, used or fed, and when.
 - Players are told to choose Quit Game before closing the game, on the How to connect page, in the countdown and in the tips. Otherwise they lose unequipped items.
 - Feeding a mag no longer counts the item twice, which raised a false warning (and was blocked with `[items] enforce`).
+- The programs are smaller, packets are sent to players without waiting for earlier ones to be confirmed, and reloading the config no longer holds up the server.
 
 ## 0.3.2
 

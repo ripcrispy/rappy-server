@@ -51,7 +51,7 @@ bind = "127.0.0.1:8090"     # this machine only, unless allow_remote = true
 | Tab | Has |
 |---|---|
 | Dashboard | Uptime, counts, problems, recent warnings, backups, the news on the public site, and whether each port can be reached from the internet. That check asks [portchecker.io](https://portchecker.io) when you press the button, and needs a public address (`public_address` under `[gc_login]`, then restart). Closed: check your router and firewall. Private: closed because it is for this computer only. Exposed: for this computer only, but open to the internet. No test: DNS uses UDP, which portchecker.io cannot test |
-| Players & teams | Who is online: character, lobby or team, map, quest. Buttons to message, unstick, kick, mute and ban. |
+| Players & teams | Who is online: character, lobby or team, map, quest. Empty teams show the time until they close, and a button to close them now. Buttons to message, unstick, kick, mute and ban. |
 | Items | A player's stats, equipped mag, tracked inventory and Meseta (players in teams), suspicious item activity, and the [item history](#item-history) |
 | Accounts | Search by account, character, serial or guild card. Suspend, ban, mute, make moderator, or replace a lost access key. |
 | Moderation | Banned, muted and suspended accounts and banned addresses, each with a button to lift it, and the audit log |
@@ -59,6 +59,43 @@ bind = "127.0.0.1:8090"     # this machine only, unless allow_remote = true
 | Console | The live log (filter, pause, download), and a command line with autocomplete and history. `help` lists the commands. |
 | Config | The config file with Check and Save. The old file is kept as `.bak`. |
 | Help | Every in-game command for players and moderators, with examples |
+
+### Give an item
+
+On the Items page, pick a player in a team and press **Give item**. The item drops at their feet, and the game tells
+them what it is.
+
+1. Search for a name, or choose a kind of item. **Rare only** hides the rest.
+2. Set what fits the item, then check the line under its name: that is what they get.
+3. Press **Give**.
+
+| Item | What you can set |
+|---|---|
+| Weapon | grind, special, up to three attributes |
+| Armor, shield | slots (armor), bonus DFP and EVP |
+| Mag | stats (up to level 200 together), synchro, IQ, color |
+| Technique disk | level |
+| Tool, Meseta | how many, up to one stack |
+
+An orange line warns when the player's class cannot equip the item or their level is too low. You can still give it.
+
+- The list needs the [imported game data](CONTENT.md).
+- To replace a lost item exactly as it was, press **Give** next to it in the item history.
+- Everyone in the team sees the item, and anyone can pick it up.
+- If the player just arrived on a floor, they must take a step first.
+- A floor holds 48 items. The server refuses a gift that would not fit, because the game would delete the oldest ones.
+- In the Console tab: `give Ash Monomate x5`, `give Ash Supply crate`, or the item's raw data. Names are suggested as
+  you type. An item given by name is a plain one: no grind, attributes or slots.
+- Each gift is in the item history as **Given by admin**, and in the audit log.
+
+### Item sets
+
+A set gives several items at once. The built-in **Supply crate** has 10 each of the mates, fluids, atomizers, Antidote,
+Antiparalysis and Telepipe: enough to heal up before a quest or feed a mag. Ten is the most a player can carry, so
+whatever does not fit stays on the floor.
+
+Make your own with `[[items.sets]]` in the [config file](../../config/rappy.example.toml). Your sets replace the built-in
+one, so copy the Supply crate there too if you want to keep it. Changes apply without a restart.
 
 ### Item history
 

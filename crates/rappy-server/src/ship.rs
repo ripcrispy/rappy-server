@@ -8,6 +8,7 @@ pub mod chat_commands;
 mod choice_search;
 mod drops;
 mod join_quest;
+pub mod open_teams;
 mod quest_play;
 pub use admin_view::{
     CharacterView, ItemView, LobbyView, PlayerView, QuestView, Snapshot, TeamView, floor_name,
@@ -19,6 +20,7 @@ use crate::config::InformationEntry;
 use crate::moderation::IpNet;
 use crate::quests::QuestIndex;
 use crate::word_filter::WordFilter;
+use rappy_protocol::gc;
 use rappy_protocol::gc_card;
 use rappy_protocol::gc_char;
 use rappy_protocol::gc_game::{self, GameListEntry, GamePlayer, JoinGame, MAX_GAME_PLAYERS};
@@ -168,6 +170,13 @@ struct Game {
     /// One-person game (`$solo`): nobody else may join. The GC client has no such play mode (Blue Burst's "One
     /// Person" mode is a client option), so the server keeps it.
     solo: bool,
+    /// Lowest and highest level that may join (`$minlevel`, `$maxlevel`).
+    levels: (u32, u32),
+    /// Whose team stays open when everyone has left: its creator's, until `$persist` turns that off.
+    kept_by: Option<u32>,
+    empty_since: Option<std::time::Instant>,
+    /// One switch opens a door that needs several (`$swa`).
+    door_help: bool,
 }
 
 impl Game {
@@ -194,19 +203,26 @@ pub enum JoinGameError {
     WrongPassword,
     Quest,
     Solo,
+    /// The game's lowest and highest level.
+    Level(u32, u32),
 }
 
 impl JoinGameError {
     /// Message-box text shown to the player (`\tE` = English text marker).
-    pub fn message(self) -> &'static [u8] {
-        match self {
+    pub fn message(self) -> Vec<u8> {
+        let text: &[u8] = match self {
             Self::NotFound => b"\tEThat game no longer exists.",
             Self::Full => b"\tEThat game is full.",
             Self::Loading => b"\tEA player is joining that game.\nPlease try again in a moment.",
             Self::WrongPassword => b"\tEIncorrect password.",
             Self::Quest => b"\tEThat game is playing\na quest.",
             Self::Solo => b"\tEThat is a one-person\ngame.",
-        }
+            Self::Level(min, max) => {
+                let levels = chat_commands::level_range(min, max);
+                return format!("\tEThat game is for\nlevel {levels}.").into_bytes();
+            }
+        };
+        text.to_vec()
     }
 }
 
@@ -229,6 +245,8 @@ struct Online {
     hide_marker: bool,
     /// The floor the player last reported in a game (6x1F/6x21); None outside games. For the admin console.
     floor: Option<u32>,
+    /// Where on that floor (x, z), once the player has moved there.
+    position: Option<(f32, f32)>,
     /// Item commands from this player that did not add up (`items`), this session.
     item_warnings: u32,
     /// Client language from the login (0 Japanese, 1 English, 2 German, 3 French, 4 Spanish), for quest files.
@@ -390,6 +408,9 @@ pub struct Ship {
     pub quests: Arc<QuestIndex>,
     /// Item names (`game_data`, once imported); empty otherwise.
     pub item_names: Arc<crate::game_data::ItemNames>,
+    /// What an operator can give players, and `[[items.sets]]`.
+    pub catalog: Arc<crate::catalog::Catalog>,
+    pub item_sets: Arc<Vec<crate::config::ItemSet>>,
     /// Level and mag tables (`growth`), once imported.
     pub growth: Option<Arc<crate::growth::Growth>>,
     /// `[items] enforce`: drop item commands that do not add up instead of only logging them.
@@ -460,6 +481,8 @@ impl Ship {
             // Without OS randomness the drops are predictable, but the game goes on.
             dice: crate::loot::Dice::new(getrandom::u64().unwrap_or_default()),
             item_names: Arc::default(),
+            catalog: Arc::default(),
+            item_sets: Arc::default(),
             growth: None,
             item_log: std::collections::VecDeque::new(),
             item_moves: Vec::new(),
@@ -494,13 +517,23 @@ impl Ship {
     fn set_room_floor(&mut self, guild_card: u32, floor: Option<u32>) {
         if let Some(o) = self.online.get_mut(&guild_card) {
             o.floor = floor;
+            o.position = None;
         }
     }
 
     /// A floor a player reported (6x1F/6x21), for the admin console.
     pub fn set_floor(&mut self, guild_card: u32, floor: u32) {
         if let Some(o) = self.online.get_mut(&guild_card) {
+            if o.floor != Some(floor) {
+                o.position = None;
+            }
             o.floor = Some(floor);
+        }
+    }
+
+    pub fn set_position(&mut self, guild_card: u32, at: (f32, f32)) {
+        if let Some(o) = self.online.get_mut(&guild_card) {
+            o.position = Some(at);
         }
     }
 
@@ -531,6 +564,7 @@ impl Ship {
                 moderator: false,
                 hide_marker: false,
                 floor: None,
+                position: None,
                 item_warnings: 0,
                 language: 1,
                 challenge_cleared: (0, 0),
@@ -931,7 +965,7 @@ impl Ship {
     }
 
     /// Remove a client from its room; the rest get 0x69 (lobby) or 0x66 (game), with a new leader if needed.
-    /// An empty game is deleted.
+    /// An empty game is deleted, unless it stays open (`open_teams`).
     fn take(&mut self, (room, id): Place) -> Option<Member> {
         let slots = self.slots_mut(room)?;
         let m = slots.slots.get_mut(id as usize)?.take()?;
@@ -956,7 +990,11 @@ impl Ship {
             g.quest.joining[id as usize] = quest_play::Joining::No;
             let was_loading_quest = std::mem::take(&mut g.quest.loading[id as usize]);
             if g.slots.count() == 0 {
-                self.games.remove(&gid);
+                if g.stays_open() {
+                    self.close_older_empty_team(gid);
+                } else {
+                    self.games.remove(&gid);
+                }
             } else if was_loading_quest {
                 self.quest_barrier(gid); // the others may have been waiting only for this member
             }
@@ -1104,11 +1142,13 @@ impl Ship {
 
     /// 0x08 game list (the client asks from a lobby).
     pub fn game_list(&self) -> Vec<u8> {
-        let entries: Vec<GameListEntry<'_>> = self
-            .games
+        // The list has 64 places: teams with players come first.
+        let mut games: Vec<_> = self.games.iter().collect();
+        games.sort_by_key(|(_, g)| g.slots.count() == 0);
+        let entries: Vec<GameListEntry<'_>> = games
             .iter()
-            .map(|(&game_id, g)| GameListEntry {
-                game_id,
+            .map(|(game_id, g)| GameListEntry {
+                game_id: **game_id,
                 name: &g.settings.name,
                 difficulty: g.settings.difficulty,
                 players: g.slots.count() as u8,
@@ -1140,7 +1180,8 @@ impl Ship {
         let event = self.lobby_events[lobby];
         settings.name = self.word_filter.apply(&settings.name).into_owned();
         let m = self.take(place)?;
-        self.set_room_floor(m.guild_card, Some(0));
+        let guild_card = m.guild_card;
+        self.set_room_floor(guild_card, Some(0));
         let gid = self.next_game_id;
         self.next_game_id = self.next_game_id.wrapping_add(1).max(1);
         let section_id = gc_game::section_id(&m.char_data);
@@ -1153,6 +1194,10 @@ impl Ship {
             trades: Default::default(),
             event,
             solo: false,
+            levels: (1, chat_commands::MAX_LEVEL),
+            kept_by: Some(guild_card),
+            empty_since: None,
+            door_help: false,
             items: Default::default(),
             map: None,
             stage_started: None,
@@ -1178,7 +1223,12 @@ impl Ship {
         let Room::Lobby(_) = place.0 else {
             return Err(JoinGameError::NotFound);
         };
-        self.can_join_game(gid, password)?;
+        let level = self
+            .slots(place.0)
+            .and_then(|s| s.slots.get(usize::from(place.1))?.as_ref())
+            .map(|m| crate::characters::level(&m.char_data[..]))
+            .ok_or(JoinGameError::NotFound)?;
+        self.can_join_game(gid, password, level)?;
         let m = self.take(place).ok_or(JoinGameError::NotFound)?;
         Ok(self.admit_to_game(gid, m))
     }
@@ -1192,7 +1242,7 @@ impl Ship {
         char_data: Box<CharData>,
         out: Outbox,
     ) -> Result<Place, JoinGameError> {
-        self.can_join_game(gid, b"")?;
+        self.can_join_game(gid, b"", crate::characters::level(&char_data[..]))?;
         Ok(self.admit_to_game(
             gid,
             Member {
@@ -1203,7 +1253,7 @@ impl Ship {
         ))
     }
 
-    fn can_join_game(&self, gid: u32, password: &[u8]) -> Result<(), JoinGameError> {
+    fn can_join_game(&self, gid: u32, password: &[u8], level: u32) -> Result<(), JoinGameError> {
         let g = self.games.get(&gid).ok_or(JoinGameError::NotFound)?;
         if g.slots.is_full() {
             return Err(JoinGameError::Full);
@@ -1211,8 +1261,12 @@ impl Ship {
         if g.loading.iter().any(|&l| l) || g.quest.someone_joining() {
             return Err(JoinGameError::Loading);
         }
-        if g.solo {
+        // Empty, it is open to one player again: the server cannot tell whose it was once they have left.
+        if g.solo && g.slots.count() > 0 {
             return Err(JoinGameError::Solo);
+        }
+        if !(g.levels.0..=g.levels.1).contains(&level) {
+            return Err(JoinGameError::Level(g.levels.0, g.levels.1));
         }
         if !g.quest.can_join() {
             return Err(JoinGameError::Quest);
@@ -1230,14 +1284,24 @@ impl Ship {
             .games
             .get_mut(&gid)
             .expect("checked above; leaving a lobby cannot remove a game");
-        let id = g.enter(m, false);
+        let reopened = g.empty_since.take().is_some();
+        if reopened {
+            g.items.reopened();
+        }
+        let id = g.enter(m, reopened);
         g.loading[id as usize] = true;
-        if g.quest.quest.is_some() {
+        if reopened {
+            g.quest.joining[id as usize] = quest_play::Joining::Ready;
+        } else if g.quest.quest.is_some() {
             g.quest.joining[id as usize] = quest_play::Joining::Entering;
         }
         self.send_join_game(gid, id);
 
         let g = &self.games[&gid];
+        if reopened && let Some(Some(m)) = g.slots.slots.get(id as usize) {
+            // Its answer, sent while it still loads, brings the team's state (`sync_joiner`).
+            m.out.send(gc::header_only(gc::CMD_PING, 0).to_vec());
+        }
         let me = g
             .slots
             .lobby_players(&self.online)
@@ -1418,8 +1482,79 @@ mod tests {
         ship.leave(ga);
         assert_eq!(drain(&mut rb), [0x66]);
         assert_eq!(ship.games[&1].slots.leader, 1);
+        ship.run_command(gb, b"persist", b"");
         ship.leave(gb);
         assert!(ship.games.is_empty(), "empty game deleted");
+    }
+
+    #[test]
+    fn a_kept_team_waits_for_players_and_then_closes() {
+        let mut ship = Ship::default();
+        let (a, mut ra) = outbox();
+        // Create a team and leave it: once per round.
+        let mut round = |ship: &mut Ship, solo: bool| {
+            let lobby = ship
+                .join_lobby(None, 1, Box::new([0; 0x41C]), a.clone(), true)
+                .unwrap();
+            let place = ship.create_game(lobby, settings(b"")).unwrap();
+            ship.done_loading(place);
+            if solo {
+                ship.run_command(place, b"solo", b"");
+            }
+            ship.leave(place);
+            drain(&mut ra);
+        };
+        round(&mut ship, false);
+        assert_eq!(ship.close_empty_team(1).as_deref(), Ok("hunt"));
+        assert!(ship.games.is_empty());
+        round(&mut ship, false);
+        round(&mut ship, true);
+        assert!(ship.close_empty_team(9).unwrap_err().contains("3 (hunt)"));
+        assert_eq!(ship.games.len(), 1, "one empty team for each player");
+
+        let (b, mut rb) = outbox();
+        let lobby = ship
+            .join_lobby(None, 2, Box::new([0; 0x41C]), b, true)
+            .unwrap();
+        drain(&mut rb);
+        let place = ship.join_game(lobby, 3, b"").unwrap();
+        assert_eq!(drain(&mut rb), [0x64, 0x1D]);
+        assert_eq!(ship.can_join_game(3, b"", 1), Err(JoinGameError::Loading));
+        ship.done_loading(place);
+        ship.sync_joiner(place);
+        assert_eq!(ship.can_join_game(3, b"", 1), Err(JoinGameError::Solo));
+        ship.close_empty_teams(Duration::ZERO);
+        assert!(ship.close_empty_team(3).is_err());
+        assert_eq!(ship.games.len(), 1, "somebody is in it");
+
+        ship.leave(place);
+        ship.close_empty_teams(open_teams::EMPTY_MAX);
+        assert_eq!(ship.games.len(), 1);
+        ship.close_empty_teams(Duration::ZERO);
+        assert!(ship.games.is_empty());
+    }
+
+    #[test]
+    fn one_switch_opens_doors_when_the_leader_wants_it() {
+        let mut ship = Ship::default();
+        let (a, mut ra) = outbox();
+        let lobby = ship
+            .join_lobby(None, 1, Box::new([0; 0x41C]), a, true)
+            .unwrap();
+        let place = ship.create_game(lobby, settings(b"")).unwrap();
+        ship.done_loading(place);
+        ship.run_command(place, b"swa", b""); // no map data yet
+        let mut layout = crate::map::tests::small(&[]);
+        (layout.objects[1].kind, layout.objects[1].param4) = (0x014B, 8);
+        ship.games.get_mut(&1).unwrap().map = Some(crate::map_state::MapState::new(layout, 0));
+        let step = [5, 3, 0, 0x40, 0, 0, 0, 0, 9, 0, 1, 1];
+        drain(&mut ra);
+        ship.observe(place, 1, &step, false);
+        assert!(drain(&mut ra).is_empty(), "off");
+        ship.run_command(place, b"swa", b"");
+        ship.observe(place, 1, &step, false);
+        let door = [0x0B, 3, 1, 0x40, 1, 0, 0, 0, 1, 0, 0, 0];
+        assert_eq!(ra.try_recv().unwrap()[4..], door);
     }
 
     #[test]

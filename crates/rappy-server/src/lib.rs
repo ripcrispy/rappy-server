@@ -4,6 +4,7 @@ pub mod admin_auth;
 pub mod admin_web;
 pub mod app;
 pub mod backup;
+pub mod catalog;
 pub mod challenge;
 pub mod characters;
 pub mod clock;

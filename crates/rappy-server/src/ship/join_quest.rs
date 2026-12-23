@@ -46,8 +46,8 @@ impl Ship {
         true
     }
 
-    /// 0x1D from a member that has loaded a running quest: everything that happened so far.
-    pub fn sync_joined_quest(&mut self, (room, me): Place) {
+    /// 0x1D from a member that has loaded a running quest or entered an empty team: everything that happened so far.
+    pub fn sync_joiner(&mut self, (room, me): Place) {
         let Room::Game(gid) = room else { return };
         let Some(g) = self.games.get_mut(&gid) else {
             return;

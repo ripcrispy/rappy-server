@@ -301,8 +301,8 @@ pub fn ip_unban(
     Ok(())
 }
 
-fn audit(
-    tx: &rusqlite::Transaction<'_>,
+pub fn audit(
+    tx: &Connection,
     actor: &str,
     action: &str,
     target: &str,

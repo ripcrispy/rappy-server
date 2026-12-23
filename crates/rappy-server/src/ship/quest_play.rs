@@ -22,7 +22,7 @@ pub(super) struct GameQuest {
     pub joining: [Joining; gc_game::MAX_GAME_PLAYERS],
 }
 
-/// How far a player joining a running quest is (`join_quest`).
+/// How far a player joining a running quest is (`join_quest`), or entering an empty team (only `Ready`, `open_teams`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Joining {
     #[default]
@@ -38,6 +38,11 @@ pub(super) enum Joining {
 impl GameQuest {
     pub fn someone_joining(&self) -> bool {
         self.joining.iter().any(|&j| j != Joining::No)
+    }
+
+    /// Entering while the quest runs, and not in it yet.
+    pub fn is_joining(&self, client: u8) -> bool {
+        self.joining[usize::from(client)] != Joining::No
     }
 
     /// No quest is being chosen or started, and one that runs allows joining.

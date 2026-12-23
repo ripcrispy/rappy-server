@@ -105,6 +105,7 @@ impl Ship {
                 self.drop_item(&mut g, &request);
             }
             if !private {
+                super::open_teams::help_with_doors(&mut g, sub);
                 self.finished_stages.extend(finished_stage(&mut g, sub));
             }
             if let Some(boss) = self.final_boss(&mut g, guild_card, sub) {

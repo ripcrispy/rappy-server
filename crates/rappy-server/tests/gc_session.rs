@@ -714,7 +714,7 @@ async fn create_list_and_join_a_game() {
 }
 
 #[tokio::test]
-async fn leaving_a_game_returns_to_a_lobby_and_empty_games_vanish() {
+async fn leaving_a_game_returns_to_a_lobby_and_empty_games_wait() {
     let s = start().await;
     let (mut a, mut b, _) = pair(&s).await;
     a.send(&create_game(b"hunt", b"pw", 0, 1)).await;
@@ -743,10 +743,19 @@ async fn leaving_a_game_returns_to_a_lobby_and_empty_games_vanish() {
     let (h, body) = b.recv().await;
     assert_eq!((h.command, body[3]), (0x67, 2), "lobby index 2");
 
-    // A disconnects: the game is gone from the list.
+    // A disconnects: the game is still listed, empty, after those with players.
     drop(a);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(game_list(&mut b).await.is_empty());
+    let mut c = connect(s.addr).await;
+    c.log_in(CARL).await;
+    c.enter_lobby("CARL").await;
+    c.send(&create_game(b"new", b"", 0, 1)).await;
+    assert_eq!(c.recv().await.0.command, 0x64);
+    let listed: Vec<_> = game_list(&mut b).await.iter().map(|g| (g.0, g.2)).collect();
+    assert_eq!(listed, [(2, 1), (1, 0)]);
+    let teams = s.ship.lock().unwrap().admin_snapshot().teams;
+    assert!(teams[0].closes_in.is_some_and(|ms| ms > 29 * 60_000));
+    assert_eq!(teams[1].closes_in, None);
 }
 
 #[tokio::test]
@@ -3084,6 +3093,121 @@ async fn solo_games_refuse_joiners_until_opened_again() {
     );
 }
 
+#[tokio::test]
+async fn the_leader_sets_the_levels_that_may_join() {
+    let s = start().await;
+    let (mut a, mut b, _) = pair(&s).await; // both level 1
+    a.send(&create_game(b"\tElow", b"", 0, 1)).await;
+    assert_eq!(a.recv().await.0.command, 0x64);
+    done_loading(&mut a).await;
+    assert_eq!(b.recv().await.0.command, 0x69);
+    b.send(&chat_packet(b"\tE$minlevel 5")).await;
+    assert!(expect_text(&mut b).await.contains("Only in a game"));
+
+    let steps = [
+        ("$minlevel 0", "from"),
+        ("$minlevel abc", "from"),
+        ("$minlevel 20", "20 or higher"),
+        ("$maxlevel 10", "above the highest"),
+        ("$maxlevel 80", "20-80"),
+        ("$li", "20-80"),
+    ];
+    for (command, reply) in steps {
+        a.send(&chat_packet(format!("\tE{command}").as_bytes()))
+            .await;
+        assert!(expect_text(&mut a).await.contains(reply), "{command}");
+        tokio::time::sleep(Duration::from_millis(1100)).await; // chat rate limit
+    }
+    b.send(&select_game(1, b"")).await;
+    expect_message_box(&mut b, "20-80").await;
+
+    a.send(&chat_packet(b"\tE$minlevel")).await;
+    assert!(expect_text(&mut a).await.contains("80 or lower"));
+    b.send(&select_game(1, b"")).await;
+    assert_eq!(b.recv().await.0.command, 0x64);
+    assert_eq!(a.recv().await.0.command, 0x65);
+    done_loading(&mut b).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    b.send(&chat_packet(b"\tE$maxlevel 5")).await;
+    assert!(expect_text(&mut b).await.contains("leader"));
+}
+
+#[tokio::test]
+async fn ping_shows_the_delay_once() {
+    let s = start().await;
+    let (mut a, _b, _) = pair(&s).await;
+    a.send(&chat_packet(b"\tE$ping")).await;
+    assert_eq!(a.recv().await.0.command, 0x1D);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    a.send(&packet(0x1D, 0, &[])).await;
+    let text = expect_text(&mut a).await;
+    let ms: String = text
+        .split("C6")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    assert!((30..5000).contains(&ms.parse::<u32>().unwrap()), "{text}");
+    a.send(&packet(0x1D, 0, &[])).await; // an ordinary answer says nothing
+    a.expect_silence().await;
+}
+
+#[tokio::test]
+async fn exit_leaves_a_quest_or_the_lobby() {
+    let s = start().await;
+    let (_dir, idx) = quest_index();
+    s.ship.lock().unwrap().quests = idx;
+    let (mut a, mut b, _) = pair(&s).await;
+    a.send(&create_game(b"\tEq", b"", 0, 2)).await;
+    assert_eq!(a.recv().await.0.command, 0x64);
+    done_loading(&mut a).await;
+    assert_eq!(b.recv().await.0.command, 0x69);
+
+    a.send(&chat_packet(b"\tE$exit")).await;
+    assert!(expect_text(&mut a).await.contains("Quit Game"), "no quest");
+    a.send(&menu_choice(gc_quest::QUESTS_EP2, 61)).await;
+    for _ in 0..4 {
+        a.recv().await; // 0x44 and one chunk for each file
+    }
+    a.send(&chat_packet(b"\tE$exit")).await;
+    assert!(expect_text(&mut a).await.contains("still"));
+    a.send(&packet(0xAC, 0, &[])).await;
+    assert_eq!(a.recv().await.0.command, 0xAC);
+    a.send(&chat_packet(b"\tE$exit")).await;
+    let (h, body) = a.recv().await;
+    assert_eq!((h.command, &body[..]), (0x60, &[0x73, 1, 0, 0][..]));
+
+    b.send(&chat_packet(b"\tE$exit")).await;
+    assert_eq!(b.recv().await.0.command, 0x69, "gone from the lobby");
+    assert_eq!(b.recv().await.0.command, 0x07, "the main menu");
+    b.send(&menu_choice(
+        gc_game::MAIN_MENU_ID,
+        gc_game::MAIN_GO_TO_LOBBY,
+    ))
+    .await;
+    assert_eq!(b.recv().await.0.command, 0x83);
+    assert_eq!(b.recv().await.0.command, 0x67, "and back in");
+}
+
+#[tokio::test]
+async fn materials_are_counted() {
+    let s = start().await;
+    let mut a = connect(s.addr).await;
+    a.log_in(ALICE).await;
+    a.enter_lobby("ALICE").await;
+    let mut p = player_data("ALICE");
+    p[4 + 1] = 6; // HP: two points each
+    let slot = |i: usize| 4 + 4 + i * 0x1C + 3;
+    (p[slot(8)], p[slot(12)]) = (40, 7); // power and luck, in item slots that hold no item
+    a.send(&p).await;
+    a.send(&chat_packet(b"\tE$matcount")).await;
+    let text = expect_text(&mut a).await;
+    for line in ["HP: \tC63", "TP: \tC60", "Power: \tC640", "Luck: \tC67"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 // --- item tracking --------------------------------------------------------------------------------------------------
 
 /// A 6x subcommand of `words` words with fields written at byte offsets.
@@ -3273,6 +3397,65 @@ async fn a_joinable_quest_lets_players_in_and_sends_them_its_state() {
     c.expect_silence().await; // once
 }
 
+#[tokio::test]
+async fn an_empty_team_that_stays_open_keeps_its_state() {
+    let s = start().await;
+    let (mut a, mut b, _c) = game_of_two(&s).await;
+    b.send(&chat_packet(b"\tE$persist")).await;
+    assert!(expect_text(&mut b).await.contains("leader"));
+    for reply in ["closes", "stays open"] {
+        a.send(&chat_packet(b"\tE$persist")).await;
+        assert!(expect_text(&mut a).await.contains(reply));
+        assert!(expect_text(&mut b).await.contains(reply));
+        tokio::time::sleep(Duration::from_millis(1100)).await; // chat rate limit
+    }
+    a.send(&meseta_drop(500, 0x0001_0000)).await;
+    assert_eq!(b.recv().await.0.command, 0x60);
+    a.send(&item_cmd(0x75, 3, 0, &[(4, &[0x23, 0x01])])).await;
+    assert_eq!(b.recv().await.0.command, 0x60);
+    drop(a);
+    assert_eq!(b.recv().await.0.command, 0x66);
+    drop(b);
+    let empty = || {
+        let teams = s.ship.lock().unwrap().admin_snapshot().teams;
+        teams.len() == 1 && teams[0].players.is_empty()
+    };
+    while !empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut c = connect(s.addr).await;
+    c.log_in(ALICE).await;
+    c.enter_lobby("ALICE").await;
+    c.send(&select_game(1, b"")).await;
+    let (h, body) = c.recv().await;
+    assert_eq!((h.command, h.flags), (0x64, 1));
+    assert_eq!(body.len() % 4, 0);
+    assert_eq!(c.recv().await.0.command, 0x1D);
+    c.send(&packet(0x1D, 0, &[])).await; // the game answers this while it loads
+    let (h, body) = c.recv().await;
+    assert_eq!((h.command, h.flags, body[0]), (0x6D, 0, 0x6D));
+    let (_, body) = c.recv().await;
+    assert_eq!(body[..6], [0x75, 3, 0, 0, 0x23, 1]);
+    done_loading(&mut c).await;
+    // The Meseta lies there under the server's first number, not its old one.
+    let on_floor = || s.ship.lock().unwrap().admin_snapshot().teams[0].floor_items;
+    for (id, left) in [(0x0001_0000u32, 1), (0xCC00_0000, 0)] {
+        let pick = [(4, &[0, 0, 1, 0][..]), (8, &id.to_le_bytes()[..])];
+        c.send(&item_cmd(0x59, 3, 0, &pick)).await;
+        c.send(&gc::header_only(0x8A, 0)).await;
+        assert_eq!(c.recv().await.0.command, 0x8A);
+        assert_eq!(on_floor(), left);
+    }
+
+    c.send(&chat_packet(b"\tE$persist")).await;
+    assert!(expect_text(&mut c).await.contains("closes"));
+    drop(c);
+    while !s.ship.lock().unwrap().admin_snapshot().teams.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Drops made by the server, against the operator's imported data (skipped without it).
 #[tokio::test]
 async fn the_server_rolls_drops_once_per_enemy() {
@@ -3389,4 +3572,56 @@ async fn a_game_that_does_not_take_the_item_keeping_quest_still_logs_in() {
     b.login_9e(BOB.1, BOB.2).await;
     assert_eq!(b.recv().await.0.command, 0x04);
     assert_eq!(b.recv().await.0.command, 0x44);
+}
+
+#[tokio::test]
+async fn an_operator_puts_an_item_at_a_players_feet() {
+    let s = start().await;
+    let (mut a, mut b, _c) = game_of_two(&s).await;
+    let monomates = rappy_server::items::create([3, 0, 0], 5).unwrap();
+    let give = |gc| s.ship.lock().unwrap().give_items(gc, &[monomates], None);
+    // Accounts are numbered in the order they are made: Bob is 2, Carl (in the lobby) 3.
+    assert!(give(2).unwrap_err().contains("take a step"));
+    assert!(give(3).unwrap_err().contains("not in a team"));
+
+    let mut run = vec![0x42, 3, 1, 0];
+    run.extend_from_slice(&12.5f32.to_le_bytes());
+    run.extend_from_slice(&(-3.0f32).to_le_bytes());
+    b.send(&packet(0x60, 0, &run)).await;
+    assert_eq!(a.recv().await.0.command, 0x60);
+    assert!(give(2).unwrap().contains("feet"));
+
+    let (h, drop) = b.recv().await;
+    assert_eq!((h.command, h.size), (0x60, 4 + 0x28));
+    assert_eq!(drop[..8], [0x5D, 0x0A, 0, 0, 0, 0, 0, 0]);
+    assert_eq!((&drop[8..12], &drop[12..16]), (&run[4..8], &run[8..12]));
+    assert_eq!(drop[16..28], monomates[..12]);
+    assert_eq!(a.recv().await.1, drop, "the whole team sees it");
+    assert_eq!(b.recv().await.0.command, 0xB0, "told what it is");
+    let moves = s.ship.lock().unwrap().take_item_moves();
+    assert_eq!(moves.last().unwrap().what, "Given by admin");
+
+    // A set lies spread out, and a floor holds only so much.
+    let many = |n: usize| {
+        let set = vec![monomates; n];
+        s.ship
+            .lock()
+            .unwrap()
+            .give_items(2, &set, Some("Supply crate"))
+    };
+    assert!(many(48).unwrap_err().contains("already lie"));
+    assert!(many(2).unwrap().starts_with("Supply crate is at"));
+    let (first, second) = (b.recv().await.1, b.recv().await.1);
+    assert_eq!(first[8..16], run[4..12]);
+    assert_ne!(first[8..16], second[8..16]);
+    assert_ne!(first[28..32], second[28..32], "their own IDs");
+    assert_eq!(b.recv().await.0.command, 0xB0, "told once");
+    assert_eq!((a.recv().await.1, a.recv().await.1), (first, second));
+
+    // On another floor the old position means nothing.
+    let mut floor = vec![0x1F, 2, 1, 0];
+    floor.extend_from_slice(&1u32.to_le_bytes());
+    b.send(&packet(0x60, 0, &floor)).await;
+    a.recv().await;
+    assert!(give(2).is_err());
 }

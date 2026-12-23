@@ -11,7 +11,7 @@ const DEFEATED: u16 = 8;
 /// `rt_index` of a box in a drop request.
 const BOX: u8 = 0x30;
 const ENEMY_ID: u16 = 0x1000;
-const OBJECT_ID: u16 = 0x4000;
+pub const OBJECT_ID: u16 = 0x4000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Drop {
@@ -255,6 +255,39 @@ impl MapState {
         Some(())
     }
 
+    /// 0x05 from a switch: unlock the closed doors that need this and other switches (newserv
+    /// `door_states_for_switch_flag`). Returns their indexes and new flags.
+    pub fn open_doors(&mut self, sub: &[u8]) -> Vec<(u16, u16)> {
+        let &[0x05, _, lo, hi, _, _, _, _, number, 0, floor, on, ..] = sub else {
+            return Vec::new();
+        };
+        // 0xFFFF: a script, not a switch.
+        if on & 1 == 0 || (lo, hi) == (0xFF, 0xFF) {
+            return Vec::new();
+        }
+        let mut opened = Vec::new();
+        for (i, (o, state)) in (0..).zip(self.layout.objects.iter().zip(&mut self.objects)) {
+            let switches = match o.kind {
+                0x01AB | 0x01C0 | 0x0202 | 0x0221 | 0x0222 => o.param5.clamp(0, 4),
+                0x00C1 | 0x0100 => 4 - o.param5.clamp(0, 4),
+                0x014A => 4,
+                0x014B => 2,
+                _ => 0,
+            };
+            let own = o.param4..o.param4.saturating_add(switches);
+            if o.floor == floor
+                && switches > 1
+                && (0..=0xFF).contains(&o.param4)
+                && own.contains(&i32::from(number))
+                && state.flags & 1 == 0
+            {
+                state.flags |= 1;
+                opened.push((i, state.flags));
+            }
+        }
+        opened
+    }
+
     /// When every enemy of a wave is defeated its events are finished, and what they open or wake up changes too.
     fn wave_changed(&mut self, set: usize) {
         let l = &self.layout;
@@ -477,6 +510,32 @@ mod tests {
     fn state() -> MapState {
         // Booma (0), Rag Rappy (1), Bulclaw (2) + 4 claws.
         MapState::new(small(&[(0x44, 0), (0x41, 0), (0xA7, 0)]), 0)
+    }
+
+    #[test]
+    fn one_switch_opens_doors_for_several() {
+        let mut layout = small(&[]);
+        // A cave door with switches 8-10 (4 - 1).
+        (layout.objects[1].kind, layout.objects[1].param4) = (0xC1, 8);
+        layout.objects[1].param5 = 1;
+        let mut m = MapState::new(layout, 0);
+        let switch = |number, floor, on| [5, 3, 1, 0x40, 0, 0, 0, 0, number, 0, floor, on];
+        for other in [switch(11, 1, 1), switch(9, 2, 1), switch(9, 1, 0)] {
+            assert!(m.open_doors(&other).is_empty());
+        }
+        let mut script = switch(9, 1, 1);
+        script[2..4].fill(0xFF);
+        assert!(m.open_doors(&script).is_empty());
+        assert_eq!(m.open_doors(&switch(10, 1, 1)), [(1, 1)]);
+        assert!(m.open_doors(&switch(9, 1, 1)).is_empty(), "open already");
+        assert_eq!(m.sync().1[1].flags, 1);
+
+        // A door for one player is the game's own business.
+        let mut layout = small(&[]);
+        (layout.objects[1].kind, layout.objects[1].param4) = (0xC1, 8);
+        layout.objects[1].param5 = 3;
+        let mut m = MapState::new(layout, 0);
+        assert!(m.open_doors(&switch(8, 1, 1)).is_empty());
     }
 
     fn request(kind: u8, entity: u16) -> Vec<u8> {

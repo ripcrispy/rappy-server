@@ -185,6 +185,19 @@ pub fn reported_floor(payload: &[u8]) -> Option<u32> {
     }
 }
 
+/// Where (x, z) the sender stands or is going, if `payload` starts with a 6x3E/6x3F (stop, set position) or 6x40/6x42
+/// (walk, run) (newserv `CommandFormats.hh`).
+pub fn reported_position(payload: &[u8]) -> Option<(f32, f32)> {
+    let (x, z) = match payload.first()? {
+        0x3E | 0x3F => (0x0C, 0x14),
+        0x40 | 0x42 => (4, 8),
+        _ => return None,
+    };
+    let at = |i: usize| Some(f32::from_le_bytes(payload.get(i..i + 4)?.try_into().ok()?));
+    let (x, z) = (at(x)?, at(z)?);
+    (x.is_finite() && z.is_finite()).then_some((x, z))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,5 +409,20 @@ mod tests {
         assert_eq!(reported_floor(&sub(0x21, 2, 2)), Some(0));
         assert_eq!(reported_floor(&sub(0x20, 6, 2)), None);
         assert_eq!(reported_floor(&[0x1F, 1, 0, 0]), None, "too short");
+    }
+
+    #[test]
+    fn positions_from_movement() {
+        let mut stop = sub(0x3E, 6, 2);
+        stop[0x0C..0x10].copy_from_slice(&1.5f32.to_le_bytes());
+        stop[0x14..0x18].copy_from_slice(&(-2.0f32).to_le_bytes());
+        assert_eq!(reported_position(&stop), Some((1.5, -2.0)));
+        let mut run = sub(0x42, 3, 2);
+        run[4..8].copy_from_slice(&3.0f32.to_le_bytes());
+        assert_eq!(reported_position(&run), Some((3.0, 0.0)));
+        run[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(reported_position(&run), None);
+        assert_eq!(reported_position(&stop[..0x10]), None, "too short");
+        assert_eq!(reported_position(&sub(0x1F, 2, 2)), None);
     }
 }

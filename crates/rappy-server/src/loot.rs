@@ -117,15 +117,15 @@ type Rare = (u32, [u8; 3]);
 type Key = (u8, u8, u8, u8);
 
 #[derive(Debug, Default)]
-struct Params {
+pub(crate) struct Params {
     /// DFP and EVP ranges of armour and shields.
-    armor: HashMap<[u8; 3], (u16, u16)>,
+    pub(crate) armor: HashMap<[u8; 3], (u16, u16)>,
     /// How much one step of a unit's +/- changes it.
     units: HashMap<u8, i32>,
     /// (stars, never drops as common) of everything known.
     stars: HashMap<[u8; 3], u8>,
     tools: HashMap<u32, [u8; 3]>,
-    unsealable: HashSet<[u8; 3]>,
+    pub(crate) unsealable: HashSet<[u8; 3]>,
     /// Stars of each weapon special, by its number.
     specials: Vec<u8>,
     /// Common units and their +/- steps by stars.
@@ -215,7 +215,7 @@ fn number(v: &Value, field: &str) -> Option<i64> {
 }
 
 impl Params {
-    fn from_json(json: &Value) -> Option<Self> {
+    pub(crate) fn from_json(json: &Value) -> Option<Self> {
         let stars_from = number(json, "StarValueBaseIndex")?;
         let values: Vec<u8> = json
             .get("StarValues")?
@@ -293,7 +293,7 @@ impl Params {
         self.stars.get(&code).copied().unwrap_or(0)
     }
 
-    fn is_rare(&self, item: &Item) -> bool {
+    pub(crate) fn is_rare(&self, item: &Item) -> bool {
         self.stars(item) >= RARE_STARS
     }
 }
