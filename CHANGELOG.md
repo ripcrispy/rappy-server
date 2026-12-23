@@ -14,6 +14,7 @@ The release workflow puts a version's section at the top of its release notes. K
 - The admin console's Items page has an item history: what each player picked up, dropped, sold, used or fed, and when.
 - Players are told to choose Quit Game before closing the game, on the How to connect page, in the countdown and in the tips. Otherwise they lose unequipped items.
 - Feeding a mag no longer counts the item twice, which raised a false warning (and was blocked with `[items] enforce`).
+- The menus of the website and the admin console stay on screen while you scroll.
 - The programs are smaller, packets are sent to players without waiting for earlier ones to be confirmed, and reloading the config no longer holds up the server.
 
 ## 0.3.2

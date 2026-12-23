@@ -15,6 +15,7 @@
   --font-title: "Michroma", "Oxanium", system-ui, sans-serif;
   --font-section: "Orbitron", "Oxanium", system-ui, sans-serif;
   --font-text: "Oxanium", system-ui, sans-serif;
+  --header: 3.5625rem; /* the menu that stays at the top */
   --bg: #282a36;
   --darker: #21222c;
   --raised: #343746;
@@ -48,7 +49,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { scrollbar-color: var(--line) var(--bg); scroll-padding-top: 1rem; }
+html { scrollbar-color: var(--line) var(--bg); scroll-padding-top: calc(var(--header) + 1rem); }
 ::selection { background: var(--purple); color: var(--darker); }
 /* Sizes and gaps are whole pixels at the normal text size (steps of .0625rem), so nothing lands between two. */
 body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg);
@@ -108,7 +109,8 @@ label:has(input[type="checkbox"]) { display: inline-flex; align-items: center; g
 .actions .badge { margin: 0; }
 
 /* --- the frame --- */
-header { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.5rem; padding: .625rem var(--gutter);
+header { position: sticky; top: 0; z-index: 15; min-height: var(--header);
+  display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.5rem; padding: .625rem var(--gutter);
   background: var(--darker); border-bottom: 1px solid var(--line); }
 .brand { display: inline-flex; align-items: center; gap: .625rem; color: var(--fg); font-family: var(--font-title);
   font-size: 1rem; text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
@@ -136,6 +138,7 @@ footer p { max-width: calc(var(--page) + 2 * var(--gutter)); margin: 0 auto; pad
 #app { display: grid; grid-template-columns: 13rem minmax(0, 1fr); flex: 1; }
 body:has(> #app) { display: flex; flex-direction: column; }
 #app > [role="tablist"] { display: flex; flex-direction: column; gap: .125rem; padding: 1rem .75rem;
+  position: sticky; top: var(--header); height: calc(100vh - var(--header)); overflow-y: auto; z-index: 14;
   background: var(--darker); border-right: 1px solid var(--line); }
 #app > [role="tablist"] button { justify-content: flex-start; padding: .375rem .75rem; font-weight: 500;
   color: var(--muted); background: transparent; }
@@ -407,7 +410,11 @@ dialog .actions { justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
   .page { padding-top: 1.5rem; }
   .panel { padding: 1rem; }
   .optional { display: none; }
-  .links { order: 1; flex-basis: calc(100% + 1.5rem); }
+  /* Only the links stay at the top: the name above them scrolls away. */
+  header.site { top: -2.875rem; }
+  .links { order: 1; flex-basis: calc(100% + 1.5rem); flex-wrap: nowrap; overflow-x: auto; }
+  .links a { flex: none; }
+  header:not(.site) { position: static; }
   /* One block for each player, so the buttons stay on screen. */
   .stack thead { display: none; }
   .moves { white-space: normal; }
@@ -426,11 +433,12 @@ dialog .actions { justify-content: flex-end; gap: .5rem; margin-top: .5rem; }
   .panel .players td.quest { order: 1; grid-column: 1 / -1; padding-top: .25rem; }
   .players th.quest, .players td.none { display: none; }
   #app { display: block; }
-  #app > [role="tablist"] { flex-direction: row; overflow-x: auto; padding: .5rem var(--gutter);
+  #app > [role="tablist"] { flex-direction: row; top: 0; height: auto; overflow-x: auto; padding: .5rem var(--gutter);
     border-right: 0; border-bottom: 1px solid var(--line); }
   #app > [role="tablist"] button { flex: none; }
 }
 @media (pointer: coarse) {
+  :root { --header: 4.0625rem; }
   button, .button, button.small, input, select, .links a, .tabs a { min-height: 2.75rem; }
   .links a, .tabs a { display: inline-flex; align-items: center; }
   input[type="checkbox"] { min-height: 0; }
