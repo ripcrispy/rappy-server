@@ -122,6 +122,14 @@ const FLOORS: u32 = 0x12;
 /// Characters 6x69 can create (pso-decomp `NPC_PLAYER_TEMPLATE_COUNT`).
 const NPC_TYPES: u16 = 64;
 
+/// The player slot a 6x69 creates an NPC in (commands 0 and 3), if `sub` is one.
+pub fn created_npc_slot(sub: &[u8]) -> Option<u8> {
+    match *sub {
+        [0x69, _, _, _, _, _, slot, 0, 0 | 3, 0, ..] => Some(slot),
+        _ => None,
+    }
+}
+
 /// The indexes in a subcommand fit the receiving game's tables; a command too short to hold them does not pass. The
 /// numbers are signed in the game; read as unsigned here, so negative ones are too large.
 fn in_range(sub: &[u8]) -> bool {

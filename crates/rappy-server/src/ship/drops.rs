@@ -9,7 +9,7 @@ use crate::loot::Setup;
 use crate::map::{Params, RawMap};
 use crate::map_state::{DropRequest, MapState};
 use crate::quests::Mode;
-use rappy_protocol::{gc_char, gc_lobby, header};
+use rappy_protocol::{gc_char, gc_lobby, gc_subcmd, header};
 use std::time::Instant;
 
 fn map_state(raw: &RawMap, g: &Game) -> Option<MapState> {
@@ -84,6 +84,15 @@ impl Ship {
         let Some(mut g) = self.games.remove(&gid) else {
             return true;
         };
+        // An NPC may not take a player's slot (newserv `on_npc_control`).
+        if subcommands(payload)
+            .filter_map(gc_subcmd::created_npc_slot)
+            .any(|slot| g.slots.members().any(|(i, _)| i == slot))
+        {
+            tracing::debug!(guild_card, "game command dropped: NPC in a player's slot");
+            self.games.insert(gid, g);
+            return false;
+        }
         let server_drops = self.makes_drops(&g);
         let mut relay = true;
         for sub in subcommands(payload) {

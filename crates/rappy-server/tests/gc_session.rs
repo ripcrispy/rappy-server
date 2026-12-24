@@ -885,6 +885,29 @@ async fn sync_data_only_goes_privately_inside_games() {
 }
 
 #[tokio::test]
+async fn an_npc_cannot_take_a_players_slot() {
+    let s = start().await;
+    let (mut a, mut b, _c) = game_of_two(&s).await;
+    let npc = |slot: u8, command: u8| {
+        let mut p = game_cmd(0x60, 0, 0x69, 3, 0);
+        p[4 + 6] = slot;
+        p[4 + 8] = command;
+        p
+    };
+    for command in [0, 3] {
+        a.send(&npc(1, command)).await; // B's slot
+        a.send(&npc(0, command)).await; // A's own
+    }
+    b.expect_silence().await;
+    // A free slot, and "stop" (which does not use the slot), still go through.
+    for allowed in [npc(2, 0), npc(3, 3), npc(1, 1)] {
+        a.send(&allowed).await;
+        let (h, body) = b.recv().await;
+        assert_eq!([&h.encode()[..], &body].concat(), allowed);
+    }
+}
+
+#[tokio::test]
 async fn malformed_game_command_disconnects_the_sender_only() {
     let s = start().await;
     let (mut a, mut b, _) = pair(&s).await;

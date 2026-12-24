@@ -2,6 +2,10 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## Unreleased
+
+- A modified game can no longer put an NPC in a slot another player is using.
+
 ## 0.3.5
 
 - Game commands with a floor, NPC or player number outside the game's tables are dropped. A modified game could use them to crash other players.
