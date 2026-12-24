@@ -195,6 +195,23 @@ pub(crate) fn clean_looks(c: &mut [u8; LOOKS_LEN]) {
     }
 }
 
+/// Bring technique levels within the caps of `class` (0–11: `clean_looks` first). In `c`, the levels start at `levels`
+/// and the inventory items at `items`.
+pub(crate) fn clean_techniques(c: &mut [u8], class: u8, levels: usize, items: usize) {
+    for (t, &cap) in TECH_CAPS[usize::from(class)].iter().enumerate() {
+        let extra_at = items + t * ITEM_LEN + 2;
+        let (level, extra) = (c[levels + t], c[extra_at]);
+        let new = if cap == NOT_LEARNED || level == NOT_LEARNED {
+            (NOT_LEARNED, 0) // an extra byte here would turn "not learned" into a level (the client adds with wrap)
+        } else if u16::from(level) + u16::from(extra) > u16::from(cap) {
+            (cap.min(14), cap.saturating_sub(14))
+        } else {
+            (level, extra)
+        };
+        (c[levels + t], c[extra_at]) = new;
+    }
+}
+
 /// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
 pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     let n = c[0];
@@ -219,19 +236,8 @@ pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
             .try_into()
             .expect("0x50 bytes"),
     );
-    let class = usize::from(c[CHAR_CLASS]);
-    for (t, &cap) in TECH_CAPS[class].iter().enumerate() {
-        let extra_at = ITEMS_AT + t * ITEM_LEN + 2;
-        let (level, extra) = (c[TECH_LEVELS + t], c[extra_at]);
-        let new = if cap == NOT_LEARNED || level == NOT_LEARNED {
-            (NOT_LEARNED, 0) // an extra byte here would turn "not learned" into a level (the client adds with wrap)
-        } else if u16::from(level) + u16::from(extra) > u16::from(cap) {
-            (cap.min(14), cap.saturating_sub(14))
-        } else {
-            (level, extra)
-        };
-        (c[TECH_LEVELS + t], c[extra_at]) = new;
-    }
+    let class = c[CHAR_CLASS];
+    clean_techniques(c, class, TECH_LEVELS, ITEMS_AT);
     Ok(())
 }
 

@@ -226,9 +226,12 @@ pub fn quest_flags(to: u8, flags: impl Iterator<Item = (u8, u16, bool)>) -> Vec<
 /// Name and visual config in a 6x70 (newserv `G_SyncPlayerDispAndInventory_GC_6x70`).
 const PLAYER_LOOKS: usize = 0xD0;
 const PLAYER_NAME_COLOR: usize = 0xE8;
+const PLAYER_CLASS: usize = PLAYER_LOOKS + 0x31;
+const PLAYER_TECH_LEVELS: usize = 0xBC;
+const PLAYER_ITEMS: usize = 0x148;
 
-/// Clean the looks in every 6x70 of a payload that passed `gc_subcmd::check`, as at login, and give it the name colour
-/// it may have (`gc_char::allowed_name_color`). Other commands are left alone.
+/// Clean the looks and technique levels in every 6x70 of a payload that passed `gc_subcmd::check`, as at login, and
+/// give it the name colour it may have (`gc_char::allowed_name_color`). Other commands are left alone.
 pub fn clean_players(payload: &mut [u8], moderator: bool) {
     let mut rest = payload;
     while rest.len() >= 8 {
@@ -247,6 +250,8 @@ fn clean_player(sub: &mut [u8], moderator: bool) {
     if sub.len() == PLAYER_LEN && sub[0] == 0x70 {
         let looks = &mut sub[PLAYER_LOOKS..PLAYER_LOOKS + crate::gc_char::LOOKS_LEN];
         crate::gc_char::clean_looks(looks.try_into().expect("0x50 bytes"));
+        let class = sub[PLAYER_CLASS];
+        crate::gc_char::clean_techniques(sub, class, PLAYER_TECH_LEVELS, PLAYER_ITEMS);
         let at = &mut sub[PLAYER_NAME_COLOR..PLAYER_NAME_COLOR + 4];
         let own = u32::from_le_bytes(at.try_into().expect("4 bytes"));
         at.copy_from_slice(&crate::gc_char::allowed_name_color(own, moderator).to_le_bytes());
@@ -405,11 +410,33 @@ mod tests {
     }
 
     #[test]
+    fn technique_levels_in_player_data_are_limited() {
+        let mut p = vec![0u8; PLAYER_LEN];
+        p[0] = 0x70;
+        p[4..8].copy_from_slice(&(PLAYER_LEN as u32).to_le_bytes());
+        p[PLAYER_CLASS] = 1; // HUnewearl: Foie to 20 (19 here), no Grants
+        let second = PLAYER_ITEMS + 0x1C + 2;
+        (p[0xBC], p[PLAYER_ITEMS + 2]) = (14, 5); // Foie 20: fine
+        (p[0xBD], p[second]) = (14, 15); // Gifoie 30: too high
+        p[0xBC + 9] = 0; // Grants
+        p[0xBC + 19] = 77; // no technique
+        clean_players(&mut p, false);
+        assert_eq!((p[0xBC], p[PLAYER_ITEMS + 2]), (14, 5));
+        assert_eq!((p[0xBD], p[second]), (14, 5));
+        assert_eq!(p[0xBC + 9], 0xFF);
+        assert_eq!(p[0xBC + 19], 77);
+    }
+
+    #[test]
     fn looks_in_player_data_are_cleaned_wherever_it_is() {
         let mut p = vec![0x11u8; PLAYER_LEN];
         p[..4].copy_from_slice(&[0x70, 0, 0, 0]);
         p[4..8].copy_from_slice(&(PLAYER_LEN as u32).to_le_bytes());
-        p[PLAYER_LOOKS + 0x31] = 99; // class
+        p[PLAYER_CLASS] = 99;
+        p[PLAYER_TECH_LEVELS..PLAYER_TECH_LEVELS + 19].fill(0xFF);
+        for t in 0..19 {
+            p[PLAYER_ITEMS + t * 0x1C + 2] = 0;
+        }
         p[PLAYER_LOOKS + 0x38..PLAYER_LOOKS + 0x3A].fill(0xFF); // costume
         let mut payload = vec![0x05, 3, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]; // another subcommand first
         payload.extend_from_slice(&p);

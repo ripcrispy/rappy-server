@@ -260,7 +260,7 @@ planned.
   Neither command tried live yet.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 266/266 (66 protocol, 113 server unit, 2 program, 85 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 267/267 (67 protocol, 113 server unit, 2 program, 85 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main

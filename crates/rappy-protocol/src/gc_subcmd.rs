@@ -210,6 +210,8 @@ pub fn check(payload: &[u8], sender: Sender) -> Result<(), Reject> {
             0x70 => sub
                 .get(8..10)
                 .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))),
+            // Not a player: asks everyone for their records (pso-decomp `send_6x7c_request_all_records`).
+            0x7C if sub.get(4..6) == Some(&[0xFF, 0xFF]) => Some(u32::from(sender.client_id)),
             0x7C => sub
                 .get(4..6)
                 .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))),
@@ -325,8 +327,12 @@ mod tests {
         let mut records = sub(0x7C, 3, 0);
         records[4] = 2;
         assert_eq!(check(&records, GAME_PUB), Ok(()));
-        records[4] = 3;
-        assert_eq!(check(&records, GAME_PUB), Err(Reject::WrongSender(0x7C)));
+        for other in [3u16, 7, 0x00FF, 0xFF02] {
+            records[4..6].copy_from_slice(&other.to_le_bytes());
+            assert_eq!(check(&records, GAME_PUB), Err(Reject::WrongSender(0x7C)));
+        }
+        records[4..6].fill(0xFF); // the request for everyone's records
+        assert_eq!(check(&records, GAME_PUB), Ok(()));
         assert_eq!(
             check(&sub(0x07, 1, 2), LOBBY_PUB),
             Err(Reject::WrongSender(0x07)),
