@@ -11,7 +11,8 @@
 //!   chat (6x07, u32) and challenge records (6x7C, u16) have an unused header and the id at byte 4 instead;
 //! - **private-only** = joining-player sync data, only valid as 0x62/0x6D to one client (newserv `get_sync_target`).
 //!
-//! This is structural and identity validation, not semantic: item contents, positions and damage values are not checked.
+//! Beyond structure and identity, `in_range` checks only the numbers a retail client uses as an array index unchecked
+//! (found by the Rappy project, confirmed in pso-decomp @5a79d15c). Item contents, positions and damage are not checked.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Where {
@@ -112,6 +113,39 @@ pub enum Reject {
     WrongSender(u8),
     /// Sync data sent to everyone instead of one client.
     NotPrivate(u8),
+    /// A number the receiving game would use as an index lies outside its table.
+    OutOfRange(u8),
+}
+
+/// Floors of the game's per-floor tables (pso-decomp `FLOOR_COUNT`).
+const FLOORS: u32 = 0x12;
+/// Characters 6x69 can create (pso-decomp `NPC_PLAYER_TEMPLATE_COUNT`).
+const NPC_TYPES: u16 = 64;
+
+/// The indexes in a subcommand fit the receiving game's tables; a command too short to hold them does not pass. The
+/// numbers are signed in the game; read as unsigned here, so negative ones are too large.
+fn in_range(sub: &[u8]) -> bool {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(sub.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(sub.get(at..at + 4)?.try_into().ok()?));
+    match sub[0] {
+        // Destroyed floor item: floor.
+        0x5C | 0x63 => u32_at(8).is_some_and(|floor| floor < FLOORS),
+        // Wave started: floor.
+        0x67 => u32_at(4).is_some_and(|floor| floor < FLOORS),
+        // NPC control: 0 and 3 create a character of a type in a player slot; the others use neither number.
+        0x69 => match u16_at(8) {
+            Some(0 | 3) => {
+                u16_at(6).is_some_and(|slot| slot < 4)
+                    && u16_at(0x0A).is_some_and(|t| t < NPC_TYPES)
+            }
+            command => command.is_some(),
+        },
+        // Something defeated or opened: floor.
+        0x76 => u16_at(4).is_some_and(|floor| u32::from(floor) < FLOORS),
+        // Battle data: 4 marks a player as ready.
+        0x7D => sub.get(4) != Some(&4) || u32_at(8).is_some_and(|player| player < 4),
+        _ => true,
+    }
 }
 
 /// Context of the sending client.
@@ -170,6 +204,9 @@ pub fn check(payload: &[u8], sender: Sender) -> Result<(), Reject> {
         }
         if r.private_only && !sender.private {
             return Err(Reject::NotPrivate(id));
+        }
+        if !in_range(sub) {
+            return Err(Reject::OutOfRange(id));
         }
         rest = tail;
     }
@@ -313,6 +350,53 @@ mod tests {
                 Err(Reject::Unknown(id)),
                 "{id:#x}"
             );
+        }
+    }
+
+    #[test]
+    fn indexes_must_fit_the_games_tables() {
+        // (command, words, [(offset, bytes)], passes)
+        type Case<'a> = (u8, u8, &'a [(usize, &'a [u8])], bool);
+        let cases: &[Case<'_>] = &[
+            (0x5C, 3, &[(8, &[0x11, 0, 0, 0])], true),
+            (0x5C, 3, &[(8, &[0xFF; 4])], false),
+            (0x63, 3, &[(8, &[0x11, 0, 0, 0])], true),
+            (0x63, 3, &[(8, &[0x12, 0, 0, 0])], false),
+            (0x63, 3, &[(8, &[0xFF; 4])], false),
+            (0x63, 2, &[], false), // too short
+            (0x67, 4, &[(4, &[0x11, 0, 0, 0])], true),
+            (0x67, 4, &[(4, &[0x12, 0, 0, 0])], false),
+            (0x67, 4, &[(4, &[1, 0, 1, 0])], false),
+            (0x69, 3, &[(6, &[1, 0]), (0x0A, &[63, 0])], true),
+            (0x69, 3, &[(6, &[1, 0]), (0x0A, &[64, 0])], false),
+            (0x69, 3, &[(6, &[4, 0])], false),
+            (0x69, 3, &[(8, &[3, 0]), (0x0A, &[0xFF, 0xFF])], false),
+            // Stop and play leave the last field as it was in memory.
+            (0x69, 3, &[(8, &[1, 0]), (0x0A, &[0xFF, 0xFF])], true),
+            (0x69, 3, &[(6, &[0xFF, 0xFF]), (8, &[2, 0])], true),
+            (0x76, 2, &[(4, &[0x11, 0])], true),
+            (0x76, 2, &[(4, &[0x12, 0])], false),
+            (0x76, 2, &[(4, &[0xFF, 0xFF])], false),
+            (0x7D, 6, &[(4, &[4]), (8, &[3, 0, 0, 0])], true),
+            (0x7D, 6, &[(4, &[4]), (8, &[4, 0, 0, 0])], false),
+            (0x7D, 6, &[(4, &[4]), (8, &[0xFF; 4])], false),
+            (0x7D, 6, &[(4, &[0]), (8, &[0xFF; 4])], true),
+        ];
+        for &(id, words, fields, passes) in cases {
+            let mut s = sub(id, words, 0);
+            for (at, bytes) in fields {
+                s[*at..at + bytes.len()].copy_from_slice(bytes);
+            }
+            let want = if passes {
+                Ok(())
+            } else {
+                Err(Reject::OutOfRange(id))
+            };
+            assert_eq!(check(&s, GAME_PUB), want, "{s:02X?}");
+            // Also behind another subcommand.
+            let mut two = sub(0x05, 3, 0);
+            two.extend_from_slice(&s);
+            assert_eq!(check(&two, GAME_PUB), want, "second: {s:02X?}");
         }
     }
 

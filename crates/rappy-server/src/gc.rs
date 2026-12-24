@@ -943,7 +943,8 @@ async fn handle(
                 }
             }
             // Game commands: 0x60/0x6C to the whole room, 0x62/0x6D to the client in `flags`.
-            // Every subcommand must pass `gc_subcmd::check` (framing, known id, room type, sender id, privacy).
+            // Every subcommand must pass `gc_subcmd::check` (framing, known id, room type, sender id, privacy,
+            // indexes in range).
             0x60 | 0x6C | 0x62 | 0x6D => {
                 if let Some(place) = s.place {
                     let private = matches!(h.command, 0x62 | 0x6D);

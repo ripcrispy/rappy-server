@@ -105,6 +105,10 @@
   `console`. Config saves are validated first and keep the previous file as `.bak`.
 - Found while building it: client-sent 6x94 (warp) was relayed, letting a modified client move other players; it is
   now refused (newserv `on_warp` does the same). Only the console sends warps, privately to one player.
+- 2026-12-24 Six game commands carry a number the receiving game uses as an array index without checking it: 6x5C, 6x63,
+  6x67 and 6x76 (floor), 6x69 (NPC type and slot) and 6x7D (player marked ready). A modified client could crash other
+  players' games or change their memory. Out-of-range numbers are now dropped and logged (`gc_subcmd::in_range`). Found by the
+  Rappy project. Still relayed: a 6x69 that puts an NPC in another player's slot.
 
 ## Item tracking (2026-12-22)
 - Each team's floor items and inventories are followed (TD-35). An item command or trade offer that does not add up

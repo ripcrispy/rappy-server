@@ -260,7 +260,7 @@ planned.
   Neither command tried live yet.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 262/262 (63 protocol, 113 server unit, 2 program, 84 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 263/263 (64 protocol, 113 server unit, 2 program, 84 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main
@@ -274,7 +274,7 @@ planned.
 
 ## Known limits (marked `shortcut:` in code)
 - Game commands are checked structurally and for identity; characters are sanitised. Not checked: item contents,
-  stats, game-command values (risk R5 remainder). Still not for a public server.
+  stats, game-command values other than table indexes (risk R5 remainder). Still not for a public server.
 - Drops are made by the leader's game unless `[drops] server` is on; battle games always use the leader's. Items are not
   tracked in battle and Challenge quests (they hand out their own equipment). Quests: menu text in one language
   (scripts per language). Challenge times are what the game reports; the server's own clock is kept next to them.
