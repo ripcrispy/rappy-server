@@ -236,6 +236,9 @@ fn main() -> ExitCode {
                     q.len(),
                     content_dir.display()
                 );
+                if cfg.gc_login.is_some_and(|g| g.ship_bind.is_none()) {
+                    println!("note: {}", rappy_server::config::MEET_NEEDS_SHIP);
+                }
                 Ok(())
             }
             Err(e) => Err(format!("quests: {e}").into()),

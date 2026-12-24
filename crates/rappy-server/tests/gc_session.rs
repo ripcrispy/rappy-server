@@ -1529,7 +1529,7 @@ async fn guild_card_search_finds_lobbies_and_games() {
         &[127, 0, 0, 1],
         "reconnect address = the one the searcher used"
     );
-    assert_eq!(&body[0x14..0x16], &s.addr.port().to_le_bytes());
+    assert_eq!(&body[0x14..0x16], &s.ship_addr.port().to_le_bytes());
     assert!(body[0x18..].starts_with(b"BLOCK01-01,,BLOCK01,Rappy\0"));
     assert_eq!(&body[0x5C..0x64], &[0x33, 0, 0, 0x33, 1, 0, 0, 0]);
     assert!(body[0xA0..].starts_with(b"BOB\0"));
@@ -1943,7 +1943,42 @@ async fn meet_uses_the_configured_public_address() {
     let (h, body) = a.recv().await;
     assert_eq!(h.command, 0x41);
     assert_eq!(&body[0x10..0x14], &[203, 0, 113, 5]);
+    // 9200 is the login port, which cannot take a Meet: the ship listener's port goes with the public IP.
+    assert_eq!(&body[0x14..0x16], &s.ship_addr.port().to_le_bytes());
+
+    // Without a ship listener the address is sent as configured.
+    s.ship.lock().unwrap().ship_address = None;
+    a.send(&card_search(GC_ALICE, GC_BOB)).await;
+    let (_, body) = a.recv().await;
     assert_eq!(&body[0x14..0x16], &9200u16.to_le_bytes());
+}
+
+/// The whole way a console takes: search, reconnect to the address in the answer, land in the friend's game.
+#[tokio::test]
+async fn meet_reconnects_through_the_ship_listener() {
+    let s = start().await;
+    let (mut a, mut b, _) = pair(&s).await;
+    b.send(&create_game(b"\tEhunt", b"", 0, 1)).await;
+    assert_eq!(b.recv().await.0.command, 0x64);
+    assert_eq!(a.recv().await.0.command, 0x69);
+    done_loading(&mut b).await;
+    a.send(&card_search(GC_ALICE, GC_BOB)).await;
+    let (_, body) = a.recv().await;
+    let ip: [u8; 4] = body[0x10..0x14].try_into().unwrap();
+    let port = u16::from_le_bytes(body[0x14..0x16].try_into().unwrap());
+    assert_eq!(std::net::SocketAddr::from((ip, port)), s.ship_addr);
+    let u = |at: usize| u32::from_le_bytes(body[at..at + 4].try_into().unwrap());
+    let meet = Some((u(0x5C), u(0x60)));
+    a.send(&gc::header_only(0x05, 0)).await;
+    a.expect_closed().await;
+
+    let mut a = connect_ship((ip, port).into()).await;
+    a.login_9e_meet(ALICE.1, ALICE.2, meet).await;
+    assert_eq!(a.recv().await.0.command, 0x04);
+    assert_eq!(a.recv().await.0.command, 0x95);
+    a.send(&player_data("ALICE")).await;
+    assert_eq!(a.recv().await.0.command, 0x64, "straight into the game");
+    assert_eq!(b.recv().await.0.command, 0x65);
 }
 
 // --- word filter ----------------------------------------------------------------------------------------------------

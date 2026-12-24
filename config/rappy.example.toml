@@ -67,8 +67,8 @@ filter = "info"
 #bind = "0.0.0.0:9103"
 
 # The address players on the internet use: your public IPv4 address and port. Set it when the server is behind a
-# router. It is used on the website's "How to connect" page, for the guild card "Meet" button, and by the dashboard's
-# Internet access check. Default: not set.
+# router. It is used on the website's "How to connect" page and by the dashboard's Internet access check. The guild card
+# "Meet" button uses its IP address with the port of ship_bind. Default: not set.
 #public_address = "203.0.113.5:9103"
 
 # Connections one IP address may have open at once. At least 1, default 8. Raise it for many players in one home.
@@ -77,8 +77,10 @@ filter = "info"
 # Wrong logins one IP address may make in a row; after that, one more each minute. At least 1, default 5.
 #max_failed_logins_per_ip = 5
 
-# A second address for clients that connect straight to a ship. The console game does not need it. It must differ from
-# bind. Default: not set.
+# A second address, which the guild card "Meet" button needs: without it, Meet only leads to the main menu. Open this
+# port in your firewall or router too, under the same number. It must differ from bind. Default: not set.
+#   Examples: "0.0.0.0:9101"   play from other computers
+#             "127.0.0.3:9101" play on this computer only (the same address as bind)
 #ship_bind = "0.0.0.0:9101"
 
 

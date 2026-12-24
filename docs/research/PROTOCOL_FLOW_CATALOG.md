@@ -88,7 +88,8 @@ Guild cards on GC live on the memory card; players swap them with subcommand 6x0
 `on_40`, `send_card_search_result_t`, `on_81`, `CommandFormats.hh` 40/41/81, `C_LoginExtended_GC_9E`): 0x40 search
 → 0x41 only if the target is in a room and does not block the searcher (blocked list: 30 guild cards at 0x5FC of the
 0x61/0x98 payload); 0x41 embeds a 0x19 (BE address, LE port) and a meet extension (lobby ref, name); "Meet"
-reconnects and sends the 0x150 form of 0x9E with that extension at 0xE8. 0x81 simple mail is forwarded to an online
+reconnects and sends the 0x150 form of 0x9E with that extension at 0xE8, but only after a 0x02 greeting: after 0x17
+the extension is all zero (pso-decomp `handle_cmd_02`, `send_login_9e_extended`). 0x81 simple mail is forwarded to an online
 recipient (unused bytes after the text are client garbage); offline → 0xB0 notice. Auto-reply: 0x61/0x98 u32 at
 0x674 enables it, text at 0x678 (newserv reads ≤ 0xAC bytes); sent back to the sender when they mail the player,
 online or offline (account copy), unless the sender blocks them. Mid-session: 0xC7 text sets it, 0xC8 clears it

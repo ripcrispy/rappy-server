@@ -146,7 +146,10 @@
   fields are untrusted and its padding holds uninitialised memory. Blocked senders from the latest 0x61/0x98 apply
   to mail and search; the sender is not told, as in newserv.
 - Meet into a game is not offered (lobby references only): joining a game needs the loading and password rules.
-- The Meet address is `gc_login.public_address` if set (2026-12-21), else the address the searcher connected to.
+- The Meet address (2026-12-24): the port of the ship listener (`gc_login.ship_bind`), because the game sends whom to meet
+  only after a 0x02 greeting (pso-decomp `TProtocol::handle_cmd_02`). The IP is `public_address`'s if set, else the ship
+  listener's or the one the searcher connected to. `public_address` stays the login address, which the Connect page needs.
+  Without `ship_bind`, Meet leads to the main menu; the server says so at startup and in `check-config`.
   IPv4 literal only: the client has no IPv6 and no DNS lookup here, and a hostname would need resolving at startup.
 
 ## TD-25 (2026-12-21) Chat commands: player commands only, `$` sentinel, replies as 0xB0

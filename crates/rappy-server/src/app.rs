@@ -89,7 +89,10 @@ async fn serve(
                     tracing::info!(addr = %l.local_addr()?, "GameCube ship listener ready (0x02 greeting)");
                     Some(l)
                 }
-                None => None,
+                None => {
+                    tracing::warn!("{}", crate::config::MEET_NEEDS_SHIP);
+                    None
+                }
             };
             let limits = gc::IpLimits {
                 connections: c.max_connections_per_ip,

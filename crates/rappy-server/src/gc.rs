@@ -188,6 +188,7 @@ pub async fn serve(
     let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let table = IpTable::default();
     if let Some(l) = ship_listener {
+        ship.lock().unwrap_or_else(|e| e.into_inner()).ship_address = l.local_addr().ok();
         let (limit, table, db, ship) = (limit.clone(), table.clone(), db.clone(), ship.clone());
         tokio::spawn(accept_loop(
             l,
@@ -606,7 +607,7 @@ async fn handle(
             gc_card::CMD_CHOICE_SEARCH => {
                 let (_, config) = gc_card::decode_choice(&payload)?;
                 let ship = s.lock();
-                let reconnect = meet_address(ship.public_address, local);
+                let reconnect = meet_address(ship.public_address, ship.ship_address, local);
                 out.send(ship.choice_search(guild_card, &config, reconnect));
             }
             gc_card::CMD_SET_BLOCKED => {
@@ -635,7 +636,10 @@ async fn handle(
             }
             gc_card::CMD_CARD_SEARCH => {
                 let (searcher, target) = gc_card::decode_card_search(&payload)?;
-                let reconnect = meet_address(s.lock().public_address, local);
+                let reconnect = {
+                    let ship = s.lock();
+                    meet_address(ship.public_address, ship.ship_address, local)
+                };
                 if searcher != guild_card {
                     debug!(%peer, guild_card, searcher, "card search with a forged searcher dropped");
                 } else if let Some(result) = s.lock().card_search(guild_card, target, reconnect) {
@@ -1031,14 +1035,24 @@ fn is_download_menu(menu: u32) -> bool {
     )
 }
 
-/// Address a "Meet" reconnect points at: the configured public address, else the socket's local IPv4 address.
+/// Address a "Meet" reconnect points at. The game sends whom to meet only after the ship listener's 0x02 greeting
+/// (pso-decomp `TProtocol::handle_cmd_02`; `send_login_9e_extended`, used after 0x17, leaves it zero), so the port is
+/// the ship listener's if there is one. The IP is the public address's, else the ship listener's own, else the one
+/// the player connected to.
 fn meet_address(
     public: Option<std::net::SocketAddrV4>,
+    ship: Option<std::net::SocketAddr>,
     local: std::net::SocketAddr,
 ) -> std::net::SocketAddrV4 {
-    match (public, local.ip().to_canonical()) {
+    let own = match ship {
+        Some(s) if s.ip().is_unspecified() => std::net::SocketAddr::new(local.ip(), s.port()),
+        Some(s) => s,
+        None => local,
+    };
+    match (public, own.ip().to_canonical()) {
+        (Some(a), _) if ship.is_some() => std::net::SocketAddrV4::new(*a.ip(), own.port()),
         (Some(a), _) => a,
-        (None, std::net::IpAddr::V4(ip)) => std::net::SocketAddrV4::new(ip, local.port()),
+        (None, std::net::IpAddr::V4(ip)) => std::net::SocketAddrV4::new(ip, own.port()),
         // The client has no IPv6; "Meet" cannot work, but the location is still useful.
         (None, std::net::IpAddr::V6(_)) => std::net::SocketAddrV4::new(0.into(), 0),
     }

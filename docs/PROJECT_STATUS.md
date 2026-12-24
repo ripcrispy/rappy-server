@@ -56,6 +56,8 @@ planned.
   other; actions are audited as `mod:<username>` and applied by the 5 s tick like CLI actions.
 - 2026-12-21 `[gc_login] public_address = "a.b.c.d:port"`: the address "Meet" (0x41) sends players to, for servers
   behind NAT or port forwarding; validated at load (IPv4, not 0.0.0.0, port ≠ 0).
+- 2026-12-24 Meet sends players to the ship listener's port (found by the Rappy project: after the login port's 0x17
+  greeting the game leaves out whom to meet). Needs `ship_bind`; tested with simulated clients, not yet in the game.
 - 2026-12-21 Word filter: `[chat] filtered_words` (2–32 printable ASCII characters each, up to 1000) are masked
   with `*` in lobby/game chat, simple mail and game names, case-insensitively, wherever they appear.
 - 2026-12-21 Mail auto-reply (migration 0007): the auto-reply from 0x61/0x98 (flag at 0x674, text at 0x678, ≤ 0xAC
@@ -258,7 +260,7 @@ planned.
   Neither command tried live yet.
 
 ## Tests run (Windows 11, MSVC, Rust 1.99.1)
-- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 261/261 (63 protocol, 113 server unit, 2 program, 83 simulated GC
+- fmt ✔ · clippy `-D warnings` ✔ · `cargo test --workspace` ✔ 262/262 (63 protocol, 113 server unit, 2 program, 84 simulated GC
   sessions); the session suite passed 10 runs in a row. CLI smoke: moderation and IP-ban commands, audit output;
   backup while running, restore refused while running, restore + undo, second server refused.
 - **Live (2026-12-21):** retail PSO Ep I&II Plus (US, rev 2) in Dolphin on the same PC: licence (0xDB), login, main

@@ -224,7 +224,8 @@ const INFO_ENTRIES_MAX: usize = 63;
 pub struct GcLoginConfig {
     pub bind: std::net::SocketAddr,
     /// Optional second listener that greets with 0x02 (the ship greeting a GC gets after a redirect) and takes the
-    /// licence from 0x9E, for clients that start there (the Rappy client's `LobbySession`). Same limits and ship.
+    /// licence from 0x9E. "Meet" needs it, and so do clients that start there (the Rappy client's `LobbySession`).
+    /// Same limits and ship.
     pub ship_bind: Option<std::net::SocketAddr>,
     /// Simultaneous connections from one IP address.
     #[serde(default = "default_connections_per_ip")]
@@ -232,11 +233,13 @@ pub struct GcLoginConfig {
     /// Failed licence checks one IP address may make in a burst; one more per minute after that.
     #[serde(default = "default_failed_logins_per_ip")]
     pub max_failed_logins_per_ip: u32,
-    /// Address players outside should use to reach this listener (IPv4 "a.b.c.d:port"), sent in guild card search
-    /// results for "Meet". Needed behind NAT or port forwarding; without it the address each player connected to
-    /// is used.
+    /// Address players outside should use to reach `bind` (IPv4 "a.b.c.d:port"). "Meet" uses its IP with the port of
+    /// `ship_bind`. Needed behind NAT or port forwarding; without it the IP each player connected to is used.
     pub public_address: Option<std::net::SocketAddrV4>,
 }
+
+/// Said by `check-config` and at startup when `ship_bind` is not set.
+pub const MEET_NEEDS_SHIP: &str = "the guild card \"Meet\" button only leads to the main menu: set [gc_login] ship_bind to make it work";
 
 fn default_connections_per_ip() -> usize {
     crate::gc::IpLimits::default().connections

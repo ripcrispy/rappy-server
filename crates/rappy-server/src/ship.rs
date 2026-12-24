@@ -400,8 +400,10 @@ pub struct Ship {
     pub information: Vec<InformationEntry>,
     /// For `$si` uptime.
     started: std::time::Instant,
-    /// `gc_login.public_address`: where "Meet" sends players; None = the address each searcher connected to.
+    /// `gc_login.public_address`: the IP address "Meet" sends players to; None = the one each searcher connected to.
     pub public_address: Option<std::net::SocketAddrV4>,
+    /// The ship listener (`gc_login.ship_bind`), whose port "Meet" needs. Set when it starts, not on a reload.
+    pub ship_address: Option<std::net::SocketAddr>,
     /// `chat.filtered_words`, applied to room chat, mail and game names.
     pub word_filter: WordFilter,
     /// Operator-supplied online quests (content dir).
@@ -466,6 +468,7 @@ impl Ship {
             information: Vec::new(),
             started: std::time::Instant::now(),
             public_address: None,
+            ship_address: None,
             word_filter: WordFilter::default(),
             quests: Arc::default(),
             lobby_events: [0; LOBBY_COUNT],

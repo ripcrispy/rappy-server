@@ -56,6 +56,7 @@ reach over the internet, the usual sections are:
 [gc_login]
 bind = "0.0.0.0:9103"
 public_address = "203.0.113.5:9103"   # this machine's public IP; the Connect page's AR code is made from it
+ship_bind = "0.0.0.0:9101"            # needed for the guild card "Meet" button
 
 [web]
 bind = "0.0.0.0:8080"                 # the public site; better behind an HTTPS reverse proxy
@@ -92,6 +93,7 @@ few seconds without a restart. Listener addresses (`bind`) need `sudo systemctl 
 
 Open only what players use:
 - the login port, 9103/tcp;
+- the ship port, 9101/tcp, for "Meet";
 - the public site, 8080/tcp (or 443 behind a proxy);
 - DNS, 53/udp, if `[dns]` is set.
 
