@@ -2,7 +2,7 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
-## Unreleased
+## 0.3.6
 
 - A modified game can no longer put an NPC in a slot another player is using.
 
