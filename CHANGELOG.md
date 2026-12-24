@@ -2,6 +2,10 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## 0.3.9
+
+- The enemy, object, item and switch data sent to someone joining a team must fit the game's memory, including the counts inside it. A modified game could use it to crash the joiner.
+
 ## 0.3.8
 
 - Challenge mode: a game's request for the other players' records now reaches them. It was dropped before.
