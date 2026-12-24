@@ -2,6 +2,10 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## 0.3.5
+
+- Game commands with a floor, NPC or player number outside the game's tables are dropped. A modified game could use them to crash other players.
+
 ## 0.3.4
 
 - The guild card "Meet" button takes players to their friend. It needs a second port: set `[gc_login] ship_bind`, and open it in your firewall. Before, it only led to the main menu.

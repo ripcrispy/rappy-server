@@ -724,11 +724,11 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rappy-protocol"
-version = "0.3.4"
+version = "0.3.5"
 
 [[package]]
 name = "rappy-server"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "argon2",
  "clap",
