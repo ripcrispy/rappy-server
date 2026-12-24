@@ -92,6 +92,40 @@ pub fn bc0_compress(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Unpack BC0 data; None if it gives more than `max` bytes. Like the game, drops a copy step that is cut off
+/// (pso-decomp `Lzss::decode`).
+pub fn bc0_decompress(coded: &[u8], max: usize) -> Option<Vec<u8>> {
+    const RING_START: usize = 0xFEE;
+    let mut ring = [0u8; 0x1000];
+    let mut out = Vec::new();
+    let mut put = |ring: &mut [u8; 0x1000], byte| {
+        ring[(RING_START + out.len()) & 0xFFF] = byte;
+        out.push(byte);
+        out.len() <= max
+    };
+    let mut rest = coded.iter().map(|&b| usize::from(b));
+    'all: while let Some(control) = rest.next() {
+        for bit in 0..8 {
+            let Some(a) = rest.next() else { break 'all };
+            if control >> bit & 1 != 0 {
+                if !put(&mut ring, a as u8) {
+                    return None;
+                }
+                continue;
+            }
+            let Some(b) = rest.next() else { break 'all };
+            let from = a | (b << 4 & 0xF00);
+            for i in 0..(b & 0xF) + 3 {
+                let byte = ring[(from + i) & 0xFFF];
+                if !put(&mut ring, byte) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 /// A compressed 6x6B-6x6E for client `to`; None if it does not fit one packet.
 fn sync(to: u8, subcommand: u8, data: &[u8]) -> Option<Vec<u8>> {
     let compressed = bc0_compress(data);
@@ -130,9 +164,11 @@ pub fn objects(to: u8, entries: &[ObjectEntry]) -> Option<Vec<u8>> {
     sync(to, 0x6C, &d)
 }
 
-/// Floor items (6x6D). Floors 0x0F and up do not fit its counts and follow as single 6x5D drops.
+/// Floor items (6x6D). Floors 0x0F and up do not fit its counts and follow as single 6x5D drops, and so does what lies
+/// on a floor beyond the 50 items the game itself keeps there: the joiner's game does not limit a 6x6D.
 pub fn items(to: u8, next_ids: [u32; 4], items: &[FloorItem]) -> Option<Vec<Vec<u8>>> {
     const COUNTED_FLOORS: usize = 0x0F;
+    const FLOOR_ITEMS: u32 = 50;
     let id = |i: &FloorItem| u32::from_le_bytes([i.item[12], i.item[13], i.item[14], i.item[15]]);
     let mut sorted: Vec<&FloorItem> = items.iter().collect();
     // By ID within a floor: the client finds items by binary search.
@@ -145,7 +181,7 @@ pub fn items(to: u8, next_ids: [u32; 4], items: &[FloorItem]) -> Option<Vec<Vec<
         let floor = usize::from(i.floor);
         let mut pos = i.x.to_le_bytes().to_vec();
         pos.extend_from_slice(&i.z.to_le_bytes());
-        if floor >= COUNTED_FLOORS {
+        if floor >= COUNTED_FLOORS || counts[floor] == FLOOR_ITEMS {
             late.extend_from_slice(&[0x5D, 0x0A, 0, 0, i.floor, 0, 0, 0]);
             late.extend_from_slice(&pos);
             late.extend_from_slice(&i.item);
@@ -284,44 +320,11 @@ pub fn player(
 mod tests {
     use super::*;
 
-    /// newserv `bc0_decompress`.
-    fn bc0_decompress(d: &[u8]) -> Vec<u8> {
-        let mut ring = [0u8; 0x1000];
-        let (mut pos, mut at, mut out) = (0xFEE, 0, Vec::new());
-        'all: while at < d.len() {
-            let control = d[at];
-            at += 1;
-            for bit in 0..8 {
-                if at >= d.len() {
-                    break 'all;
-                }
-                let (from, len) = if control >> bit & 1 != 0 {
-                    ring[pos] = d[at];
-                    out.push(d[at]);
-                    pos = (pos + 1) & 0xFFF;
-                    at += 1;
-                    continue;
-                } else {
-                    let (a, b) = (usize::from(d[at]), usize::from(d[at + 1]));
-                    at += 2;
-                    (a | (b << 4 & 0xF00), (b & 0xF) + 3)
-                };
-                for i in 0..len {
-                    let byte = ring[(from + i) & 0xFFF];
-                    ring[pos] = byte;
-                    out.push(byte);
-                    pos = (pos + 1) & 0xFFF;
-                }
-            }
-        }
-        out
-    }
-
     fn unpack(p: &[u8], subcommand: u8) -> Vec<u8> {
         let n = |at: usize| u32::from_le_bytes(p[at..at + 4].try_into().unwrap()) as usize;
         assert_eq!((p[0], p[4], p[5]), (0x6D, subcommand, 0));
         assert_eq!(n(8), p.len() - 4);
-        let d = bc0_decompress(&p[0x14..0x14 + n(0x10)]);
+        let d = bc0_decompress(&p[0x14..0x14 + n(0x10)], 0x10000).unwrap();
         assert_eq!(d.len(), n(0x0C));
         d
     }
@@ -342,8 +345,14 @@ mod tests {
             &noise,
             b"abcabcabcabcabcd",
         ] {
-            assert_eq!(bc0_decompress(&bc0_compress(data)), data);
+            let coded = bc0_compress(data);
+            assert_eq!(bc0_decompress(&coded, data.len()).unwrap(), data);
+            if !data.is_empty() {
+                assert_eq!(bc0_decompress(&coded, data.len() - 1), None);
+            }
         }
+        let cut_off = bc0_decompress(&[0, 0, 0x0F, 0], 100);
+        assert_eq!(cut_off, Some(vec![0; 18]));
     }
 
     #[test]
@@ -384,6 +393,11 @@ mod tests {
             (d[0x8C], d[0x8C + 0x10 + 12], d[0x8C + 0x24 + 0x0E]),
             (1, 3, 1)
         );
+
+        let many: Vec<FloorItem> = (0..60).map(|id| item(id, 1)).collect();
+        let p = items(2, [0; 4], &many).unwrap();
+        assert_eq!(unpack(&p[0], 0x6D).len(), 0x8C + 50 * 0x24);
+        assert_eq!(p[1].len(), 4 + 10 * 0x28, "the rest one by one");
 
         let f = SetFlags {
             objects: vec![1, 2],

@@ -112,6 +112,11 @@
 - 2026-12-24 6x70 (a player's data, sent to someone joining) was relayed with any client id: above 3 the joiner's game reads
   past a table, below that it replaces another player. It must now be the sender's own, complete, and hold at most 30
   items (the game trusts the count). Its class, looks and technique levels are cleaned as at login (`gc_sync::clean_players`).
+- 2026-12-25 6x6B-6x6E (enemies, objects, floor items and flags for someone joining) are packed, and the joiner's game unpacks
+  them without a limit and trusts the packed size in the command. A modified client could overwrite the joiner's memory.
+  The packed size must now lie within the command and the result must fit the game's memory. The item counts in 6x6D and
+  the sizes and positions in 6x6E are checked too (`floor_items_fit`, `set_flags_fit`), and the server itself sends at
+  most 50 items per floor in a 6x6D, the rest one by one. Any member may still send them, not only the leader.
 
 ## Item tracking (2026-12-22)
 - Each team's floor items and inventories are followed (TD-35). An item command or trade offer that does not add up

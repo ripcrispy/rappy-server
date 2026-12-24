@@ -13,9 +13,10 @@
 //! - **private-only** = joining-player sync data, only valid as 0x62/0x6D to one client (newserv `get_sync_target`).
 //!
 //! Beyond structure and identity, `in_range` checks only the numbers a retail client uses as an array index unchecked
-//! (found by the Rappy project, confirmed in pso-decomp @5a79d15c). Item contents, positions and damage are not checked.
+//! and the unpacked size of join data (found by the Rappy project, confirmed in pso-decomp @5a79d15c). Item contents,
+//! positions, damage and the states in join data are not checked.
 
-use crate::gc_sync::PLAYER_LEN;
+use crate::gc_sync::{PLAYER_LEN, bc0_decompress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Where {
@@ -116,7 +117,7 @@ pub enum Reject {
     WrongSender(u8),
     /// Sync data sent to everyone instead of one client.
     NotPrivate(u8),
-    /// A number the receiving game would use as an index lies outside its table.
+    /// An index or unpacked data that does not fit the receiving game's tables.
     OutOfRange(u8),
 }
 
@@ -124,6 +125,56 @@ pub enum Reject {
 const FLOORS: u32 = 0x12;
 /// Characters 6x69 can create (pso-decomp `NPC_PLAYER_TEMPLATE_COUNT`).
 const NPC_TYPES: u16 = 64;
+
+/// Bytes the game has for an unpacked 6x6B-6x6E (pso-decomp `ENEMY_STATE_RECORD_COUNT` * 12, `SET_OBJECT_ROW_COUNT` * 4,
+/// `SYNC_BUFFER_SIZE`, `GameStateSyncScratch`).
+const JOIN_DATA_ROOM: [usize; 4] = [0x87C0, 0x2E80, 0x8000, 0x4008];
+
+/// Unpacked 6x6D: the game copies as many items per floor as it counts, into 192 places (pso-decomp
+/// `G_SyncItemState_6x6D_Decompressed::apply`).
+fn floor_items_fit(data: &[u8]) -> bool {
+    let Some(counts) = data.get(0x50..0x8C) else {
+        return false;
+    };
+    let mut items = 0;
+    for n in counts.as_chunks().0 {
+        let n = u32::from_le_bytes(*n);
+        if n > 192 {
+            return false;
+        }
+        items += n as usize;
+    }
+    data.len() >= 0x8C + items * 0x24
+}
+
+/// Unpacked 6x6E: three sizes, then set flags (with their own positions and counts), event flags and switches. The game
+/// follows the positions and copies the switches into 0x240 bytes whatever their size (pso-decomp
+/// `handle_6x6E_sync_game_state`).
+fn set_flags_fit(data: &[u8]) -> bool {
+    let u16_at = |at: usize| {
+        Some(usize::from(u16::from_le_bytes(
+            *data.get(at..)?.first_chunk()?,
+        )))
+    };
+    let u32_at = |at: usize| {
+        Some(u64::from(u32::from_le_bytes(
+            *data.get(at..)?.first_chunk()?,
+        )))
+    };
+    let fits = || {
+        let (sets, events, switches) = (u16_at(2)?, u16_at(4)?, u16_at(6)?);
+        let flags_end = (u32_at(8)? + 2 * u32_at(0x0C)?).max(u32_at(0x10)? + 2 * u32_at(0x14)?);
+        // The game forgets the 8 bytes of sizes when it packs this, so the last 8 are missing (newserv).
+        let sent = data.len() + 8;
+        // Not against `sets`: the game works that size out separately.
+        Some(
+            8 + flags_end <= sent as u64
+                && switches <= 0x240
+                && 8 + sets + events + switches <= sent,
+        )
+    };
+    fits().unwrap_or(false)
+}
 
 /// The player slot a 6x69 creates an NPC in (commands 0 and 3), if `sub` is one.
 pub fn created_npc_slot(sub: &[u8]) -> Option<u8> {
@@ -151,6 +202,16 @@ fn in_range(sub: &[u8]) -> bool {
             }
             command => command.is_some(),
         },
+        // State for a joiner: the game unpacks as many bytes as the u32 at 0x0C says, even past the end of the command,
+        // and does not limit the result.
+        id @ 0x6B..=0x6E => u32_at(0x0C)
+            .and_then(|coded| sub[0x10..].get(..coded as usize))
+            .and_then(|coded| bc0_decompress(coded, JOIN_DATA_ROOM[usize::from(id - 0x6B)]))
+            .is_some_and(|data| match id {
+                0x6D => floor_items_fit(&data),
+                0x6E => set_flags_fit(&data),
+                _ => true,
+            }),
         // Player data for a joiner: the game reads all of it whatever the size, then as many items as it counts.
         0x70 => sub.len() == PLAYER_LEN && u32_at(0x144).is_some_and(|items| items <= 30),
         // Something defeated or opened: floor.
@@ -460,8 +521,98 @@ mod tests {
         assert_eq!(check(&player(2), GAME_PRIV), Ok(()));
         // Extended header form (size byte 0, u32 size).
         let mut ext = vec![0x6B, 0, 0, 0, 16, 0, 0, 0];
-        ext.extend_from_slice(&[0xAA; 8]);
+        ext.extend_from_slice(&[0; 8]);
         assert_eq!(check(&ext, GAME_PRIV), Ok(()));
+    }
+
+    /// Join data `id` holding `coded` and claiming `coded_len` bytes of it.
+    fn join_data(id: u8, coded: &[u8], coded_len: usize) -> Vec<u8> {
+        let mut p = vec![id, 0, 0, 0];
+        let size = (0x10 + coded.len()).next_multiple_of(4);
+        for n in [size, 0, coded_len] {
+            p.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+        p.extend_from_slice(coded);
+        p.resize(size, 0);
+        p
+    }
+
+    #[test]
+    fn join_data_must_fit_the_games_memory() {
+        for (id, room) in (0x6B..).zip(JOIN_DATA_ROOM) {
+            let full = crate::gc_sync::bc0_compress(&vec![0; room]);
+            let over = crate::gc_sync::bc0_compress(&vec![0; room + 1]);
+            let refused = Err(Reject::OutOfRange(id));
+            let full = join_data(id, &full, full.len());
+            assert_eq!(check(&full, GAME_PRIV), Ok(()), "{id:#x}");
+            let over = join_data(id, &over, over.len());
+            assert_eq!(check(&over, GAME_PRIV), refused);
+            let mut two = sub(0x05, 3, 0);
+            two.extend_from_slice(&over);
+            assert_eq!(check(&two, GAME_PRIV), refused, "behind another");
+            // More data claimed than sent: the game would read on past the command.
+            for claimed in [9, 0x7FFF_FFFF, 0xFFFF_FFFF] {
+                let past = join_data(id, &[0xFF; 8], claimed);
+                assert_eq!(check(&past, GAME_PRIV), refused);
+            }
+            assert_eq!(check(&sub(id, 3, 0), GAME_PRIV), refused, "too short");
+        }
+        // The smallest attacks: only copies of 18 bytes.
+        for (id, copies) in [(0x6C, 662), (0x6B, 1931)] {
+            let eight = [vec![0], [0, 0x0F].repeat(8)].concat();
+            let coded = eight.repeat(copies / 8 + 1);
+            let attack = join_data(id, &coded, coded.len());
+            assert_eq!(check(&attack, GAME_PRIV), Err(Reject::OutOfRange(id)));
+        }
+    }
+
+    #[test]
+    fn counts_inside_join_data_must_fit() {
+        // (command, unpacked size, [(offset, u16)], passes)
+        type Case<'a> = (u8, usize, &'a [(usize, u16)], bool);
+        const SETS: [(usize, u16); 7] = [
+            (2, 0x16), // set flags, 2 bytes of events, the switches
+            (4, 2),
+            (6, 0x240),
+            (8, 0x10), // 2 objects at 0x10, 1 enemy at 0x14
+            (0x0C, 2),
+            (0x10, 0x14),
+            (0x14, 1),
+        ];
+        const SETS_LEN: usize = 8 + 0x16 + 2 + 0x240;
+        let changed = |at: usize, n: u16| {
+            let mut s = SETS.to_vec();
+            s.push((at, n));
+            s
+        };
+        let cases: &[Case<'_>] = &[
+            (0x6D, 0x8C, &[], true),
+            (0x6D, 0x8B, &[], false),
+            (0x6D, 0x8C + 192 * 0x24, &[(0x54, 192)], true),
+            (0x6D, 0x8C + 192 * 0x24 - 1, &[(0x54, 192)], false),
+            (0x6D, 0x8000, &[(0x88, 193)], false),
+            (0x6D, 0x8000, &[(0x52, 0xFFFF)], false),
+            (0x6E, SETS_LEN, &SETS, true),
+            (0x6E, SETS_LEN - 8, &SETS, true), // as the game sends it
+            (0x6E, SETS_LEN - 9, &SETS, false),
+            (0x6E, 0x17, &[], false),
+            (0x6E, 0x4008, &changed(6, 0x241), false),
+            (0x6E, 0x4008, &changed(4, 0xFFFF), false),
+            (0x6E, 0x4008, &changed(2, 0xFFFF), false),
+            (0x6E, 0x4008, &changed(0x0C, 0x2001), false),
+            (0x6E, 0x4008, &changed(0x0E, 0x8000), false),
+            (0x6E, 0x4008, &changed(0x12, 0xFFFF), false),
+            (0x6E, 0x4008, &changed(0x14, 0x2001), false),
+        ];
+        for &(id, len, fields, passes) in cases {
+            let mut data = vec![0; len];
+            for &(at, n) in fields {
+                data[at..at + 2].copy_from_slice(&n.to_le_bytes());
+            }
+            let coded = crate::gc_sync::bc0_compress(&data);
+            let got = check(&join_data(id, &coded, coded.len()), GAME_PRIV);
+            assert_eq!(got.is_ok(), passes, "{id:#x} {len:#x} {fields:X?}");
+        }
     }
 
     #[test]
