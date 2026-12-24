@@ -2,6 +2,11 @@
 
 The release workflow puts a version's section at the top of its release notes. Keep each point on one line.
 
+## 0.3.8
+
+- Challenge mode: a game's request for the other players' records now reaches them. It was dropped before.
+- Technique levels in the player data sent to someone joining a team are limited to what the class can learn, as at login.
+
 ## 0.3.7
 
 - Player data sent to someone joining a team must be the sender's own and complete. A modified game could use it to crash the joiner or replace another player.
