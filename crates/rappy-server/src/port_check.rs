@@ -178,7 +178,7 @@ mod tests {
         (url, served)
     }
 
-    const PUBLIC: &str = "[gc_login]\nbind = \"0.0.0.0:9103\"\npublic_address = \"203.0.113.5:9200\"\n\
+    const PUBLIC: &str = "[gc_login]\nbind = \"0.0.0.0:9103\"\npublic_address = \"203.0.113.5:9200\"\nship_bind = \"0.0.0.0:9101\"\n\
                           [dns]\nbind = \"0.0.0.0:53\"\naddress = \"203.0.113.5\"\n\
                           [web]\nbind = \"0.0.0.0:8080\"\n[admin]\nbind = \"127.0.0.1:8090\"\n";
 
@@ -208,15 +208,15 @@ mod tests {
     #[test]
     fn each_port_gets_its_answer() {
         let (url, served) = stand_in(
-            "HTTP/1.1 200 OK\r\nContent-Length: 143\r\nConnection: close\r\n\r\n\
-             {\"error\":false,\"msg\":null,\"check\":[{\"port\":9200,\"status\":true},{\"port\":8080,\"status\":false},\
+            "HTTP/1.1 200 OK\r\nContent-Length: 171\r\nConnection: close\r\n\r\n\
+             {\"error\":false,\"msg\":null,\"check\":[{\"port\":9200,\"status\":true},{\"port\":9101,\"status\":true},{\"port\":8080,\"status\":false},\
              {\"port\":8090,\"status\":false}],\"host\":\"203.0.113.5\"}",
         );
         let mut p = ports(PUBLIC);
         p.ask(&url).unwrap();
         let sent = served.join().unwrap();
         assert!(
-            sent.contains(r#"{"host":"203.0.113.5","ports":[9200,8080,8090]}"#),
+            sent.contains(r#"{"host":"203.0.113.5","ports":[9200,9101,8080,8090]}"#),
             "{sent}"
         );
         let got: Vec<_> = p
@@ -228,6 +228,7 @@ mod tests {
             got,
             [
                 ("Game", 9200, false, Some(true)),
+                ("Ship", 9101, false, Some(true)),
                 ("DNS", 53, false, None),
                 ("Website", 8080, false, Some(false)),
                 ("Admin", 8090, true, Some(false)),
