@@ -223,12 +223,30 @@ pub fn quest_flags(to: u8, flags: impl Iterator<Item = (u8, u16, bool)>) -> Vec<
         .collect()
 }
 
-/// Name colour in a 6x70: visual config at 0xD0 (newserv `G_SyncPlayerDispAndInventory_GC_6x70`).
+/// Name and visual config in a 6x70 (newserv `G_SyncPlayerDispAndInventory_GC_6x70`).
+const PLAYER_LOOKS: usize = 0xD0;
 const PLAYER_NAME_COLOR: usize = 0xE8;
 
-/// Give a player's own 6x70 the name colour it may have (`gc_char::allowed_name_color`). Other commands are left alone.
-pub fn set_name_color(sub: &mut [u8], moderator: bool) {
+/// Clean the looks in every 6x70 of a payload that passed `gc_subcmd::check`, as at login, and give it the name colour
+/// it may have (`gc_char::allowed_name_color`). Other commands are left alone.
+pub fn clean_players(payload: &mut [u8], moderator: bool) {
+    let mut rest = payload;
+    while rest.len() >= 8 {
+        let len = match rest[1] {
+            0 => u32::from_le_bytes(rest[4..8].try_into().expect("4 bytes")) as usize,
+            words => usize::from(words) * 4,
+        };
+        let len = len.clamp(4, rest.len());
+        let (sub, tail) = rest.split_at_mut(len);
+        clean_player(sub, moderator);
+        rest = tail;
+    }
+}
+
+fn clean_player(sub: &mut [u8], moderator: bool) {
     if sub.len() == PLAYER_LEN && sub[0] == 0x70 {
+        let looks = &mut sub[PLAYER_LOOKS..PLAYER_LOOKS + crate::gc_char::LOOKS_LEN];
+        crate::gc_char::clean_looks(looks.try_into().expect("0x50 bytes"));
         let at = &mut sub[PLAYER_NAME_COLOR..PLAYER_NAME_COLOR + 4];
         let own = u32::from_le_bytes(at.try_into().expect("4 bytes"));
         at.copy_from_slice(&crate::gc_char::allowed_name_color(own, moderator).to_le_bytes());
@@ -375,13 +393,33 @@ mod tests {
 
         let mut p = vec![0u8; PLAYER_LEN];
         p[0] = 0x70;
+        p[4..8].copy_from_slice(&(PLAYER_LEN as u32).to_le_bytes());
         p[0xE8..0xEC].copy_from_slice(&0xFFFF_8000u32.to_le_bytes());
-        set_name_color(&mut p, false);
+        clean_players(&mut p, false);
         assert_eq!(p[0xE8..0xEC], [0xFF; 4], "nobody else is orange");
-        set_name_color(&mut p, true);
+        clean_players(&mut p, true);
         assert_eq!(p[0xE8..0xEC], [0, 0x80, 0xFF, 0xFF]);
         let mut other = vec![0x60; PLAYER_LEN];
-        set_name_color(&mut other, true);
+        clean_players(&mut other, true);
         assert_eq!(other, vec![0x60; PLAYER_LEN]);
+    }
+
+    #[test]
+    fn looks_in_player_data_are_cleaned_wherever_it_is() {
+        let mut p = vec![0x11u8; PLAYER_LEN];
+        p[..4].copy_from_slice(&[0x70, 0, 0, 0]);
+        p[4..8].copy_from_slice(&(PLAYER_LEN as u32).to_le_bytes());
+        p[PLAYER_LOOKS + 0x31] = 99; // class
+        p[PLAYER_LOOKS + 0x38..PLAYER_LOOKS + 0x3A].fill(0xFF); // costume
+        let mut payload = vec![0x05, 3, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]; // another subcommand first
+        payload.extend_from_slice(&p);
+        clean_players(&mut payload, false);
+        assert_eq!(payload[..12], [0x05, 3, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let cleaned = &payload[12..];
+        let looks = PLAYER_LOOKS..PLAYER_LOOKS + crate::gc_char::LOOKS_LEN;
+        assert_eq!(cleaned[PLAYER_LOOKS + 0x31], 0, "HUmar");
+        assert_eq!(cleaned[PLAYER_LOOKS + 0x38], (0xFFFF % 0x12) as u8);
+        assert_eq!(cleaned[..looks.start], p[..looks.start]);
+        assert_eq!(cleaned[looks.end..], p[looks.end..]);
     }
 }

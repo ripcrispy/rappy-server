@@ -956,7 +956,7 @@ async fn handle(
                     match gc_subcmd::check(&payload, sender) {
                         Ok(()) => {
                             let mut ship = s.lock();
-                            gc_sync::set_name_color(&mut payload, ship.is_marked(guild_card));
+                            gc_sync::clean_players(&mut payload, ship.is_marked(guild_card));
                             let mut packet = h.encode().to_vec();
                             packet.extend_from_slice(&payload);
                             let relay = ship.observe(place, guild_card, &payload, private);

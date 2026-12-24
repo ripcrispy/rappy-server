@@ -160,6 +160,41 @@ pub fn materials(c: &CharData) -> [u8; 5] {
     std::array::from_fn(|i| c[ITEMS_AT + (MATERIAL_SLOTS.start + i) * ITEM_LEN + 3])
 }
 
+/// The name and visual config: also in the middle of a 6x70.
+pub(crate) const LOOKS_LEN: usize = 0x50;
+
+/// Bring a name and visual config (class, costume, colours, body) within what the game can show.
+pub(crate) fn clean_looks(c: &mut [u8; LOOKS_LEN]) {
+    c[NAME_KEEP..0x10].fill(0);
+
+    if c[SECTION_ID - NAME_AT] >= 10 {
+        c[SECTION_ID - NAME_AT] = 0;
+    }
+    if usize::from(c[CHAR_CLASS - NAME_AT]) >= CLASS_FLAGS_BY_CLASS.len() {
+        c[CHAR_CLASS - NAME_AT] = 0; // NPC/invalid class → HUmar
+    }
+    let class = usize::from(c[CHAR_CLASS - NAME_AT]);
+    c[VERSION - NAME_AT] = c[VERSION - NAME_AT].min(3);
+    c[CLASS_FLAGS - NAME_AT..CLASS_FLAGS - NAME_AT + 4]
+        .copy_from_slice(&CLASS_FLAGS_BY_CLASS[class].to_le_bytes());
+    for (i, &max) in CLASS_MAXES[class].iter().enumerate() {
+        let at = COSTUME - NAME_AT + i * 2;
+        let v = u16::from_le_bytes([c[at], c[at + 1]]);
+        let v = if max == 0 { 0 } else { v % max };
+        c[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    if c[NAME_COLOR - NAME_AT..NAME_COLOR - NAME_AT + 4] == [0; 4] {
+        c[NAME_COLOR - NAME_AT..NAME_COLOR - NAME_AT + 4].copy_from_slice(&[0xFF; 4]);
+    }
+    c[NAME_COLOR_CHECKSUM - NAME_AT..NAME_COLOR_CHECKSUM - NAME_AT + 4].fill(0);
+    for at in PROPORTIONS.map(|at| at - NAME_AT) {
+        let f = f32::from_le_bytes(c[at..at + 4].try_into().expect("4 bytes"));
+        if !f.is_finite() {
+            c[at..at + 4].copy_from_slice(&0f32.to_le_bytes());
+        }
+    }
+}
+
 /// Make a character safe to show to other clients. Errors mean the data cannot come from a real client.
 pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
     let n = c[0];
@@ -179,27 +214,12 @@ pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
         }
     }
 
-    c[NAME_AT + NAME_KEEP..NAME_AT + 0x10].fill(0);
-
-    if c[SECTION_ID] >= 10 {
-        c[SECTION_ID] = 0;
-    }
-    if usize::from(c[CHAR_CLASS]) >= CLASS_FLAGS_BY_CLASS.len() {
-        c[CHAR_CLASS] = 0; // NPC/invalid class → HUmar
-    }
+    clean_looks(
+        (&mut c[NAME_AT..NAME_AT + LOOKS_LEN])
+            .try_into()
+            .expect("0x50 bytes"),
+    );
     let class = usize::from(c[CHAR_CLASS]);
-    c[VERSION] = c[VERSION].min(3);
-    c[CLASS_FLAGS..CLASS_FLAGS + 4].copy_from_slice(&CLASS_FLAGS_BY_CLASS[class].to_le_bytes());
-    for (i, &max) in CLASS_MAXES[class].iter().enumerate() {
-        let at = COSTUME + i * 2;
-        let v = u16::from_le_bytes([c[at], c[at + 1]]);
-        let v = if max == 0 { 0 } else { v % max };
-        c[at..at + 2].copy_from_slice(&v.to_le_bytes());
-    }
-    if c[NAME_COLOR..NAME_COLOR + 4] == [0; 4] {
-        c[NAME_COLOR..NAME_COLOR + 4].copy_from_slice(&[0xFF; 4]);
-    }
-    c[NAME_COLOR_CHECKSUM..NAME_COLOR_CHECKSUM + 4].fill(0);
     for (t, &cap) in TECH_CAPS[class].iter().enumerate() {
         let extra_at = ITEMS_AT + t * ITEM_LEN + 2;
         let (level, extra) = (c[TECH_LEVELS + t], c[extra_at]);
@@ -211,12 +231,6 @@ pub fn sanitize(c: &mut CharData) -> Result<(), InvalidCharacter> {
             (level, extra)
         };
         (c[TECH_LEVELS + t], c[extra_at]) = new;
-    }
-    for at in PROPORTIONS {
-        let f = f32::from_le_bytes(c[at..at + 4].try_into().expect("4 bytes"));
-        if !f.is_finite() {
-            c[at..at + 4].copy_from_slice(&0f32.to_le_bytes());
-        }
     }
     Ok(())
 }

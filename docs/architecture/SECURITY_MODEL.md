@@ -109,6 +109,9 @@
   6x67 and 6x76 (floor), 6x69 (NPC type and slot) and 6x7D (player marked ready). A modified client could crash other
   players' games or change their memory. Out-of-range numbers are now dropped and logged (`gc_subcmd::in_range`). Found by the
   Rappy project. A 6x69 that creates an NPC in a slot a player is using is dropped too (newserv `on_npc_control`).
+- 2026-12-24 6x70 (a player's data, sent to someone joining) was relayed with any client id: above 3 the joiner's game reads
+  past a table, below that it replaces another player. It must now be the sender's own, complete, and hold at most 30
+  items (the game trusts the count). Its class and looks are cleaned as at login (`gc_sync::clean_players`).
 
 ## Item tracking (2026-12-22)
 - Each team's floor items and inventories are followed (TD-35). An item command or trade offer that does not add up

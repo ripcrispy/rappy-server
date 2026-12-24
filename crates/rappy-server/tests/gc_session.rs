@@ -876,9 +876,9 @@ async fn sync_data_only_goes_privately_inside_games() {
     assert_eq!(b.recv().await.0.command, 0x64);
     assert_eq!(a.recv().await.0.command, 0x65);
 
-    a.send(&game_cmd(0x60, 0, 0x70, 4, 0)).await; // sync data to everyone: refused
+    a.send(&game_cmd(0x60, 0, 0x6B, 4, 0)).await; // sync data to everyone: refused
     b.expect_silence().await;
-    let private = game_cmd(0x62, 1, 0x70, 4, 0);
+    let private = game_cmd(0x62, 1, 0x6B, 4, 0);
     a.send(&private).await;
     let (h, body) = b.recv().await;
     assert_eq!([&h.encode()[..], &body].concat(), private);
@@ -3429,8 +3429,13 @@ async fn a_joinable_quest_lets_players_in_and_sends_them_its_state() {
     let mut me = vec![0u8; LEN];
     me[0] = 0x70;
     me[4..8].copy_from_slice(&(LEN as u32).to_le_bytes());
+    let mut forged = me.clone();
+    forged[8] = 7; // not A's id: dropped, so the next thing C gets is A's own
+    a.send(&packet(0x6D, 1, &forged)).await;
+    me[0xD0 + 0x31] = 99; // no such class
     a.send(&packet(0x6D, 1, &me)).await;
-    assert_eq!(c.recv().await.0.command, 0x6D);
+    let (h, body) = c.recv().await;
+    assert_eq!((h.command, body[8], body[0xD0 + 0x31]), (0x6D, 0, 0));
 
     c.send(&packet(0x6F, 0, &[])).await;
     assert_eq!(c.recv().await.0.command, 0xB1);

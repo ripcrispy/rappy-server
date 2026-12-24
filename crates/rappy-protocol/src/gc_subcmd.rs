@@ -9,10 +9,13 @@
 //! - **lobby-only** = newserv `on_forward_check_lobby*`;
 //! - **sender id** = newserv drops it unless the `G_ClientIDHeader` client id (u16 at byte 2) is the sender's; symbol
 //!   chat (6x07, u32) and challenge records (6x7C, u16) have an unused header and the id at byte 4 instead;
+//!   6x70 (player data for a joiner) has it at byte 8, and the game deletes the player who had that id before;
 //! - **private-only** = joining-player sync data, only valid as 0x62/0x6D to one client (newserv `get_sync_target`).
 //!
 //! Beyond structure and identity, `in_range` checks only the numbers a retail client uses as an array index unchecked
 //! (found by the Rappy project, confirmed in pso-decomp @5a79d15c). Item contents, positions and damage are not checked.
+
+use crate::gc_sync::PLAYER_LEN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Where {
@@ -89,7 +92,7 @@ const TABLE: [Rule; 256] = {
         } else if contains(SYNC_PRIVATE, s) {
             Rule {
                 place: Where::Game,
-                sender_id: false,
+                sender_id: s == 0x70,
                 private_only: true,
             }
         } else {
@@ -148,6 +151,8 @@ fn in_range(sub: &[u8]) -> bool {
             }
             command => command.is_some(),
         },
+        // Player data for a joiner: the game reads all of it whatever the size, then as many items as it counts.
+        0x70 => sub.len() == PLAYER_LEN && u32_at(0x144).is_some_and(|items| items <= 30),
         // Something defeated or opened: floor.
         0x76 => u16_at(4).is_some_and(|floor| u32::from(floor) < FLOORS),
         // Battle data: 4 marks a player as ready.
@@ -202,6 +207,9 @@ pub fn check(payload: &[u8], sender: Sender) -> Result<(), Reject> {
             0x07 => sub
                 .get(4..8)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            0x70 => sub
+                .get(8..10)
+                .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))),
             0x7C => sub
                 .get(4..6)
                 .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))),
@@ -408,13 +416,42 @@ mod tests {
         }
     }
 
+    /// A 6x70 whose record is about `client`.
+    fn player(client: u16) -> Vec<u8> {
+        let mut p = vec![0; PLAYER_LEN];
+        p[0] = 0x70;
+        p[4..8].copy_from_slice(&(PLAYER_LEN as u32).to_le_bytes());
+        p[8..10].copy_from_slice(&client.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn player_data_is_whole_and_the_senders_own() {
+        // Another player's id, and ids outside the game's tables.
+        for client in [0, 3, 4, 7, 0xFFFF] {
+            let forged = player(client);
+            assert_eq!(check(&forged, GAME_PRIV), Err(Reject::WrongSender(0x70)));
+            let mut two = sub(0x05, 3, 0);
+            two.extend_from_slice(&forged);
+            assert_eq!(check(&two, GAME_PRIV), Err(Reject::WrongSender(0x70)));
+        }
+        let mut items = player(2);
+        items[0x144] = 30;
+        assert_eq!(check(&items, GAME_PRIV), Ok(()));
+        items[0x144] = 31;
+        assert_eq!(check(&items, GAME_PRIV), Err(Reject::OutOfRange(0x70)));
+        items[0x144..0x148].fill(0xFF);
+        assert_eq!(check(&items, GAME_PRIV), Err(Reject::OutOfRange(0x70)));
+        let mut short = player(2);
+        short.truncate(0x200);
+        short[4..8].copy_from_slice(&0x200u32.to_le_bytes());
+        assert_eq!(check(&short, GAME_PRIV), Err(Reject::OutOfRange(0x70)));
+    }
+
     #[test]
     fn sync_data_only_privately() {
-        assert_eq!(
-            check(&sub(0x70, 4, 0), GAME_PUB),
-            Err(Reject::NotPrivate(0x70))
-        );
-        assert_eq!(check(&sub(0x70, 4, 0), GAME_PRIV), Ok(()));
+        assert_eq!(check(&player(2), GAME_PUB), Err(Reject::NotPrivate(0x70)));
+        assert_eq!(check(&player(2), GAME_PRIV), Ok(()));
         // Extended header form (size byte 0, u32 size).
         let mut ext = vec![0x6B, 0, 0, 0, 16, 0, 0, 0];
         ext.extend_from_slice(&[0xAA; 8]);
